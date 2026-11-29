@@ -345,13 +345,13 @@ namespace metajit {
         if (input.type() == Type::Float32) {
           sort = _context.fpa_sort<32>();
         }
-        z3::expr number = z3::to_expr(_context, Z3_mk_fpa_to_fp_bv(_context, input.value(), sort));
         z3::expr mode = z3::to_expr(_context, Z3_mk_fpa_rtz(_context));
+        z3::expr number = input.value().mk_from_ieee_bv(sort);
         z3::expr truncated = z3::to_expr(_context, Z3_mk_fpa_round_to_integral(_context, mode, number));
 
         size_t width = type_width(to_type);
         double bound = uint64_t(1) << (width - 1);
-        z3::expr limit = z3::to_expr(_context, Z3_mk_fpa_numeral_double(_context, bound, sort));
+        z3::expr limit = z3::fpa_to_fpa(_context.fpa_val(bound), sort);
 
         z3::expr wide = z3::to_expr(_context, Z3_mk_fpa_to_sbv(_context, mode, number, width + 1));
 
