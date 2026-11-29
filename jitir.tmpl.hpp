@@ -1045,9 +1045,6 @@ namespace metajit {
         bool is_signed = dynamic_cast<const DivSInst*>(this) ||
                          dynamic_cast<const ModSInst*>(this);
         if (is_signed && divisor->value() == type_mask(type())) {
-          if (dynmatch(Const, dividend, arg(0))) {
-            return dividend->value() == uint64_t(1) << (type_width(type()) - 1);
-          }
           return true;
         }
         return divisor->value() == 0;
