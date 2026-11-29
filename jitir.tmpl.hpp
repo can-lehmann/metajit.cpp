@@ -5436,6 +5436,9 @@ namespace metajit {
     }
 
     void replace_cond_with_const(Value* cond, uint64_t const_value, Block* target) {
+      if (target == _section->entry()) {
+        return;
+      }
       Value* replacement = nullptr;
       for (Inst* inst : *target) {
         auto _args = inst->args();
