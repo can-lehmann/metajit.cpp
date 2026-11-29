@@ -197,6 +197,9 @@ namespace metajit {
         if (load->getAlign().value() < type_size(type)) {
           flags = LoadFlags::Unaligned;
         }
+        if (load->isVolatile()) {
+          flags |= LoadFlags::Volatile;
+        }
         return _builder.fold_load(ptr, type, flags, AliasingGroup(0), 0);
       } else if (llvm::StoreInst* store = llvm::dyn_cast<llvm::StoreInst>(inst)) {
         Value* ptr = lower_operand(store->getPointerOperand());
@@ -204,6 +207,9 @@ namespace metajit {
         StoreFlags flags = StoreFlags::None;
         if (store->getAlign().value() < type_size(value->type())) {
           flags = StoreFlags::Unaligned;
+        }
+        if (store->isVolatile()) {
+          flags |= StoreFlags::Volatile;
         }
         return _builder.fold_store(ptr, value, flags, AliasingGroup(0), 0);
       } else if (llvm::GetElementPtrInst* gep = llvm::dyn_cast<llvm::GetElementPtrInst>(inst)) {

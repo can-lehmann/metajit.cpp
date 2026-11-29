@@ -636,6 +636,7 @@ namespace metajit {
       write(stream);
     }
 
+    bool is_volatile() const;
     bool has_side_effect() const;
     bool is_terminator() const;
     bool is_commutative() const;
@@ -856,6 +857,7 @@ namespace metajit {
       // The value of this load is known at section entry
       EntryPromoted = 1 << 2,
       Unaligned = 1 << 3,
+      Volatile = 1 << 4,
     };
 
     using BaseFlags<LoadFlags>::BaseFlags;
@@ -865,9 +867,10 @@ namespace metajit {
       "InBounds",
       "EntryPromoted",
       "Unaligned",
+      "Volatile",
     };
 
-    constexpr static size_t COUNT = 4;
+    constexpr static size_t COUNT = 5;
   };
 
   class StoreFlags final: public BaseFlags<StoreFlags> {
@@ -875,12 +878,13 @@ namespace metajit {
     enum : uint32_t {
       None = 0,
       Unaligned = 1 << 0,
+      Volatile = 1 << 1,
     };
 
     using BaseFlags<StoreFlags>::BaseFlags;
 
-    constexpr static const char* NAMES[] = {"Unaligned"};
-    constexpr static size_t COUNT = 1;
+    constexpr static const char* NAMES[] = {"Unaligned", "Volatile"};
+    constexpr static size_t COUNT = 2;
   };
 
   class CallFlags final: public BaseFlags<CallFlags> {
@@ -1028,8 +1032,18 @@ namespace metajit {
     return /* ${commutative_checks} */;
   }
 
+  bool Inst::is_volatile() const {
+    if (dynmatch(const LoadInst, load, this)) {
+      return load->flags().has(LoadFlags::Volatile);
+    } else if (dynmatch(const StoreInst, store, this)) {
+      return store->flags().has(StoreFlags::Volatile);
+    }
+    return false;
+  }
+
   bool Inst::has_side_effect() const {
-    return dynamic_cast<const StoreInst*>(this) ||
+    return is_volatile() ||
+           dynamic_cast<const StoreInst*>(this) ||
            dynamic_cast<const CallInst*>(this);
   }
 
@@ -1999,7 +2013,7 @@ namespace metajit {
     // We override load/store to do simple load/store forwarding
 
     Value* build_load(Value* ptr, Type type, LoadFlags flags, AliasingGroup aliasing, uint64_t offset) {
-      if (_guard_success) {
+      if (_guard_success || flags.has(LoadFlags::Volatile)) {
         return Builder::build_load(ptr, type, flags, aliasing, offset);
       }
 
@@ -2050,6 +2064,11 @@ namespace metajit {
 
     Value* build_store(Value* ptr, Value* value, StoreFlags flags, AliasingGroup aliasing, uint64_t offset) {
       if (_guard_success) {
+        return Builder::build_store(ptr, value, flags, aliasing, offset);
+      }
+
+      if (flags.has(StoreFlags::Volatile)) {
+        invalidate_memory_state();
         return Builder::build_store(ptr, value, flags, aliasing, offset);
       }
 
@@ -3142,7 +3161,7 @@ namespace metajit {
         mark_stores_live();
 
         block->filter_inplace([&](Inst* inst) {
-          return !_unused[inst];
+          return !_unused[inst] || inst->is_volatile();
         });
       }
     }
@@ -5185,7 +5204,7 @@ namespace metajit {
           inst->substitute_args(substs);
 
           if (dynmatch(LoadInst, load, inst)) {
-            if (load->aliasing() < 0 && load->flags().has(LoadFlags::InBounds)) {
+            if (load->aliasing() < 0 && load->flags().has(LoadFlags::InBounds) && !load->is_volatile()) {
               if (!current_values[-load->aliasing()]) {
                 bool is_ptr_loop_invariant = !load->ptr()->is_named() || ((NamedValue*) load->ptr())->name() < loop->first_name();
                 if (is_ptr_loop_invariant) {
@@ -6502,7 +6521,7 @@ namespace metajit {
             invalidate_loads(call->aliasing());
           } else if (dynmatch(LoadInst, load, inst)) {
             if (LastStores::const_iterator last_store = last_stores.find(load->aliasing());
-                last_store != last_stores.end()) {
+                last_store != last_stores.end() && !load->is_volatile()) {
               StoreInst* store = last_store->second;
               if (load->type() == store->value()->type() &&
                   (load->aliasing() < 0 ||
@@ -6873,9 +6892,7 @@ namespace metajit {
       for (Block* block : *section) {
         bool memory_written = memory_written_per_block[block->name()];
         for (Inst* inst : *block) {
-          if (dynmatch(StoreInst, store, inst)) {
-            memory_written = true;
-          } else if (dynmatch(CallInst, call, inst)) {
+          if (inst->has_side_effect()) {
             memory_written = true;
           } else if (dynmatch(BranchInst, branch, inst)) {
             if (memory_written && !binding_time_groups.is_static(branch->cond())) {
@@ -7252,7 +7269,7 @@ namespace metajit {
 
     static void update_valid_loads(Inst* inst, std::vector<LoadInst*>& valid_loads) {
       if (dynmatch(LoadInst, load, inst)) {
-        if (!load->flags().has(LoadFlags::Pure)) {
+        if (!load->flags().has(LoadFlags::Pure) && !load->is_volatile()) {
           valid_loads.push_back(load);
           if (valid_loads.size() > MAX_VALID_LOADS) {
             valid_loads.erase(valid_loads.begin());
@@ -7839,13 +7856,13 @@ namespace metajit {
             if (dynmatch(AllocaInst, alloca, store->value())) {
               _alloca_index[alloca] = SIZE_MAX;
             } else if (dynmatch(AllocaInst, alloca, store->ptr())) {
-              if (store->offset() != 0 || !matches_type(alloca, store->value()->type())) {
+              if (store->is_volatile() || store->offset() != 0 || !matches_type(alloca, store->value()->type())) {
                 _alloca_index[alloca] = SIZE_MAX;
               }
             }
           } else if (dynmatch(LoadInst, load, inst)) {
             if (dynmatch(AllocaInst, alloca, load->ptr())) {
-              if (load->offset() != 0 || !matches_type(alloca, load->type())) {
+              if (load->is_volatile() || load->offset() != 0 || !matches_type(alloca, load->type())) {
                 _alloca_index[alloca] = SIZE_MAX;
               }
             }

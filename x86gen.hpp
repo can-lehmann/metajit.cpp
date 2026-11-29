@@ -1191,7 +1191,7 @@ namespace metajit {
         }
       } else if (dynmatch(StoreInst, store, inst)) {
         X86Inst::Mem mem = build_mem(store->arg(0), store->offset());
-        if (dynmatch(AddInst, add, store->arg(1))) {
+        if (dynmatch(AddInst, add, store->arg(1)); add && !store->is_volatile()) {
           LoadInst* load_arg = nullptr;
           Value* other_arg = nullptr;
 
@@ -1199,7 +1199,7 @@ namespace metajit {
             if (dynmatch(LoadInst, load, add->arg(load_index))) { \
               bool exact_aliasing_matches = load->aliasing() == store->aliasing() && load->aliasing() < 0; \
               bool ptr_offset_matches = load->arg(0) == store->arg(0) && load->offset() == store->offset(); \
-              if (_memory_deps.at(load) == _memory_deps.at(store) && (exact_aliasing_matches || ptr_offset_matches)) { \
+              if (!load->is_volatile() && _memory_deps.at(load) == _memory_deps.at(store) && (exact_aliasing_matches || ptr_offset_matches)) { \
                 load_arg = load; \
                 other_arg = add->arg(other_index); \
               } \

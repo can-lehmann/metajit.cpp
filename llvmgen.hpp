@@ -268,6 +268,7 @@ namespace metajit {
         if (load->flags().has(LoadFlags::Unaligned)) {
           result->setAlignment(llvm::Align(1));
         }
+        result->setVolatile(load->is_volatile());
         result->setMetadata(llvm::LLVMContext::MD_tbaa, tbaa_tag(load->aliasing()));
         if (load->flags().has(LoadFlags::Pure)) {
           result->setMetadata(llvm::LLVMContext::MD_invariant_load, llvm::MDNode::get(_context, {}));
@@ -281,6 +282,7 @@ namespace metajit {
         if (store->flags().has(StoreFlags::Unaligned)) {
           result->setAlignment(llvm::Align(1));
         }
+        result->setVolatile(store->is_volatile());
         result->setMetadata(llvm::LLVMContext::MD_tbaa, tbaa_tag(store->aliasing()));
         return result;
       } else if (dynmatch(AllocaInst, alloca, inst)) {
