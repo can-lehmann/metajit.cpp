@@ -5604,7 +5604,7 @@ namespace metajit {
               break;
             }
             // if the target block only has one incoming edge, we can merge it with the current block
-            if (incoming[target->name()].size() == 1) {
+            if (target != _section->entry() && incoming[target->name()].size() == 1) {
               if (externally_used_args.find(target) != externally_used_args.end()) {
                 externally_used_args.insert(block);
               }
