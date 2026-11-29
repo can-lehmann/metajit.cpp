@@ -1037,23 +1037,28 @@ namespace metajit {
   bool Inst::could_trap() const {
     if (dynmatch(const LoadInst, load, this)) {
       return !load->flags().has(LoadFlags::InBounds);
-    }
-    bool is_signed = dynamic_cast<const DivSInst*>(this) ||
-                     dynamic_cast<const ModSInst*>(this);
-    if (is_signed ||
-        dynamic_cast<const DivUInst*>(this) ||
-        dynamic_cast<const ModUInst*>(this)) {
-      Const* divisor = dynamic_cast<Const*>(arg(1));
-      if (!divisor || divisor->value() == 0) {
-        return true;
+    } else if (dynamic_cast<const DivSInst*>(this) ||
+               dynamic_cast<const DivUInst*>(this) ||
+               dynamic_cast<const ModSInst*>(this) ||
+               dynamic_cast<const ModUInst*>(this)) {
+      if (dynmatch(Const, divisor, arg(1))) {
+        bool is_signed = dynamic_cast<const DivSInst*>(this) ||
+                         dynamic_cast<const ModSInst*>(this);
+        if (is_signed && divisor->value() == type_mask(type())) {
+          if (dynmatch(Const, dividend, arg(0))) {
+            return dividend->value() == uint64_t(1) << (type_width(type()) - 1);
+          }
+          return true;
+        }
+        return divisor->value() == 0;
       }
-      if (is_signed && divisor->value() == type_mask(type())) {
-        Const* dividend = dynamic_cast<Const*>(arg(0));
-        return !dividend || dividend->value() == uint64_t(1) << (type_width(type()) - 1);
-      }
+      return true;
+    } else if (dynamic_cast<const StoreInst*>(this) ||
+               dynamic_cast<const CallInst*>(this)) {
+      return true;
+    } else {
       return false;
     }
-    return has_side_effect();
   }
 
   bool Inst::is_terminator() const {
@@ -5322,8 +5327,10 @@ namespace metajit {
         for (auto inst_it = block->begin(); inst_it != block->end(); ) {
           Inst* inst = *inst_it;
 
-          if (inst->could_trap() ||
+          if (inst->has_side_effect() ||
+              inst->could_trap() ||
               inst->is_terminator() ||
+              dynamic_cast<StoreInst*>(inst) ||
               dynamic_cast<CommentInst*>(inst) ||
               dynamic_cast<MetadataInst*>(inst)) {
             inst_it++;
