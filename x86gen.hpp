@@ -1030,6 +1030,15 @@ namespace metajit {
       return {a, b};
     }
 
+    X86Inst::Mem build_mem(Value* ptr, uint64_t offset) {
+      if (is_sext_imm32(Type::Int64, offset)) {
+        return X86Inst::Mem(vreg(ptr), offset);
+      }
+      Reg index = vreg();
+      _builder.mov64_imm64(index, offset);
+      return X86Inst::Mem(vreg(ptr), 1, index, 0);
+    }
+
     void build_store(X86Inst::Mem mem, Value* value) {
       if (value->type() == Type::Bool && value->is_named() &&
           _use_counts.at((NamedValue*) value) == 1) {
@@ -1167,7 +1176,7 @@ namespace metajit {
             assert(false && "Unsupported float_to_int_s source type");
         }
       } else if (dynmatch(LoadInst, load, inst)) {
-        X86Inst::Mem mem(vreg(load->arg(0)), load->offset());
+        X86Inst::Mem mem = build_mem(load->arg(0), load->offset());
         switch (load->type()) {
           case Type::Bool:
           case Type::Int8: _builder.movzx8to64(vreg(inst), mem); break;
@@ -1181,7 +1190,7 @@ namespace metajit {
             assert(false && "Unsupported load type");
         }
       } else if (dynmatch(StoreInst, store, inst)) {
-        X86Inst::Mem mem(vreg(store->arg(0)), store->offset());
+        X86Inst::Mem mem = build_mem(store->arg(0), store->offset());
         if (dynmatch(AddInst, add, store->arg(1))) {
           LoadInst* load_arg = nullptr;
           Value* other_arg = nullptr;
