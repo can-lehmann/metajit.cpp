@@ -2117,7 +2117,7 @@ namespace metajit {
         _exact_loads[-aliasing] = nullptr;
         return Builder::build_store(ptr, value, flags, aliasing, offset);
       } else {
-        if (aliasing > 0 && _memory[aliasing].load(ptr, offset, value->type()) == value) {
+        if (aliasing > 0 && is_always_equal(_memory[aliasing].load(ptr, offset, value->type()), value)) {
           return nullptr;
         }
         bool noop_store = false;
