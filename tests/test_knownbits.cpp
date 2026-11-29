@@ -1190,11 +1190,22 @@ int main(int argc, char** argv) {
           auto evaluate = [&](uint64_t a, uint64_t b) {
             return (ConcreteBits::constant(type, a).*operation.evaluate)(ConcreteBits::constant(type, b));
           };
+          std::string name = operation.name;
+          auto is_undefined = [&](uint64_t a, uint64_t b) {
+            if (name.rfind("Div", 0) != 0 && name.rfind("Mod", 0) != 0) {
+              return false;
+            }
+            return b == 0 || (name.back() == 'S' && a == sign && b == mask);
+          };
           auto check = [&](uint64_t a, uint64_t b, uint64_t extra_a, uint64_t extra_b) {
+            if (is_undefined(a, b)) {
+              return;
+            }
             ConcreteBits original = evaluate(a, b);
             if (original.is_poison) return;
             uint64_t changed_a = ((a & lhs_used) | (extra_a & ~lhs_used)) & mask;
             uint64_t changed_b = ((b & rhs_used) | (extra_b & ~rhs_used)) & mask;
+            unittest_assert(!is_undefined(changed_a, changed_b));
             ConcreteBits changed = evaluate(changed_a, changed_b);
             if (changed.is_poison || ((original.value ^ changed.value) & demanded) != 0) {
               std::cerr << operation.name << " " << type_name << " demanded=" << demanded
