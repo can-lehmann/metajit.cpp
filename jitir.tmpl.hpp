@@ -5174,7 +5174,7 @@ namespace metajit {
       std::vector<Arg*> args; // Header args
       std::vector<Value*> initial; // Preheader jump args
       std::vector<AliasingGroup> arg_groups; // Aliasing groups for each header arg, used for backedge
-      size_t index = 0;
+      size_t index = loop->header()->args().size();
 
       Builder builder(loop->section());
       builder.move_before(loop->preheader(), loop->preheader()->terminator());
@@ -5216,20 +5216,24 @@ namespace metajit {
         }
       }
 
-      loop->header()->set_args(builder.alloc_span(args));
+      builder.add_args_to_block(loop->header(), args);
 
-      dynmatch(JumpInst, preheader_jump, loop->preheader()->terminator());
-      assert(preheader_jump);
-      preheader_jump->set_args(builder.alloc_span(initial));
+      assert(dynamic_cast<JumpInst*>(loop->preheader()->terminator()));
+      builder.add_args_to_terminator(loop->preheader(), [&](Block*) {
+        return initial;
+      });
 
-      dynmatch(JumpInst, extent_jump, loop->extent()->terminator());
-      assert(extent_jump);
-      extent_jump->set_args(builder.alloc_span<Value*>(arg_groups.size()).zeroed());
-      for (size_t it = 0; it < arg_groups.size(); it++) {
-        Value* value = current_values[-arg_groups[it]];
+      std::vector<Value*> backedge_values;
+      for (AliasingGroup group : arg_groups) {
+        Value* value = current_values[-group];
         assert(value);
-        extent_jump->set_arg(it, value);
+        backedge_values.push_back(value);
       }
+
+      assert(dynamic_cast<JumpInst*>(loop->extent()->terminator()));
+      builder.add_args_to_terminator(loop->extent(), [&](Block*) {
+        return backedge_values;
+      });
 
       for (Block* block : *loop->section()) {
         if (block == loop->preheader()) {
