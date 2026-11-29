@@ -223,8 +223,10 @@ Every rule is checked automatically during regeneration. Full-value rules must
 preserve the result values whenever the original expression has a defined result;
 UsedBits rules preserve the bits selected by their mask. A rule may
 replace poison with a defined result, but must not turn a defined result into
-poison (this is refinement). The rule must work at every type allowed by its
-pattern and `where` conditions.
+poison (this is refinement). Inputs for which the original expression has
+undefined behaviour, such as a division by zero, are unconstrained; for all
+other inputs the replacement must not introduce undefined behaviour. The rule
+must work at every type allowed by its pattern and `where` conditions.
 
 When a rule is rejected, the error identifies its file, line, name, and failing
 types. A counterexample gives inputs that demonstrate the problem, followed by
@@ -297,7 +299,7 @@ counterexample:
 Move `check C2 != 0` before the division. Checks protect only later
 calculations. Similarly, guard shift calculations with a count below the
 operand width. An invalid calculation is rejected even if the original jitir
-expression would produce poison for those inputs.
+expression would be undefined or produce poison for those inputs.
 
 #### A rule needs a type restriction
 
