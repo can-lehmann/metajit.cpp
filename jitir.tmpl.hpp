@@ -6611,6 +6611,7 @@ namespace metajit {
     std::unordered_set<Block*> _visited;
     BlockOrdering _target_ordering;
     bool _seen_loop = false;
+    bool _seen_irreducible_loop = false;
 
     // Dominator ordering: pre-order traversal of dominator tree
     void traverse_dominator_tree(Block* block, std::vector<std::vector<Block*>>& dom_children) {
@@ -6639,11 +6640,13 @@ namespace metajit {
         std::vector<Block*> successors;
       };
       std::vector<Frame> stack;
+      std::vector<bool> finished(_section->block_count(), false);
       _visited.insert(block);
       stack.push_back({block, block->successors()});
       while (!stack.empty()) {
         Frame& frame = stack.back();
         if (frame.successors.empty()) {
+          finished[frame.block->name()] = true;
           _ordered.push_back(frame.block);
           stack.pop_back();
         } else {
@@ -6653,6 +6656,8 @@ namespace metajit {
             stack.push_back({succ, succ->successors()});
           } else if (_dt.dominates(succ, frame.block)) {
             _seen_loop = true;
+          } else if (!finished[succ->name()]) {
+            _seen_irreducible_loop = true;
           }
         }
       }
@@ -6692,10 +6697,12 @@ namespace metajit {
         _section->add(block);
       }
 
-      if (target_ordering == BlockOrdering::Topological && _seen_loop) {
+      if (target_ordering == BlockOrdering::Topological && (_seen_loop || _seen_irreducible_loop)) {
         throw std::runtime_error("requested Topological order but section has loop");
       }
-      if (target_ordering == BlockOrdering::Natural && !_seen_loop) {
+      if (_seen_irreducible_loop) {
+        _section->set_ordering(BlockOrdering::Dominator);
+      } else if (target_ordering == BlockOrdering::Natural && !_seen_loop) {
         // a Natural block ordering where we don't see a loop is Topological
         _section->set_ordering(BlockOrdering::Topological);
       } else {
