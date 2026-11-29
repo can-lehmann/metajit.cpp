@@ -340,6 +340,26 @@ namespace metajit {
         return result;
       }
 
+      ValueState float_to_int_s(ValueState input, Type to_type) {
+        z3::sort sort = _context.fpa_sort<64>();
+        if (input.type() == Type::Float32) {
+          sort = _context.fpa_sort<32>();
+        }
+        z3::expr number = z3::to_expr(_context, Z3_mk_fpa_to_fp_bv(_context, input.value(), sort));
+        z3::expr mode = z3::to_expr(_context, Z3_mk_fpa_rtz(_context));
+        z3::expr truncated = z3::to_expr(_context, Z3_mk_fpa_round_to_integral(_context, mode, number));
+
+        size_t width = type_width(to_type);
+        double bound = uint64_t(1) << (width - 1);
+        z3::expr limit = z3::to_expr(_context, Z3_mk_fpa_numeral_double(_context, bound, sort));
+
+        z3::expr wide = z3::to_expr(_context, Z3_mk_fpa_to_sbv(_context, mode, number, width + 1));
+
+        ValueState result(to_type, wide.extract(width - 1, 0));
+        result.set_poison(input.is_poison() || !(truncated >= -limit && truncated < limit));
+        return result;
+      }
+
       void enter(Block* block, Block* from, z3::expr enable, std::vector<ValueState> args) {
         assert(enable.get_sort().is_bool());
         z3::expr taken = enable && _blocks.at(from).active;
@@ -434,6 +454,8 @@ namespace metajit {
           ValueState result = resize(emit(resize_x->arg(0)), resize_x->type(), false);
           result.set_poison(input_poison(inst));
           return result;
+        } else if (dynmatch(FloatToIntSInst, float_to_int, inst)) {
+          return float_to_int_s(emit(float_to_int->arg(0)), float_to_int->type());
         } else if (dynmatch(LoadInst, load, inst)) {
           ValueState ptr_state = emit(load->arg(0));
           _blocks.at(block).ub = _blocks.at(block).ub ||
