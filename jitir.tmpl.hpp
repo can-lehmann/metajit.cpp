@@ -4963,6 +4963,39 @@ namespace metajit {
           }
         }
       }
+      _merge_constant_branches(chain, incoming);
+    }
+
+    void _merge_constant_branches(Chain* chain, BlockMap<size_t>& incoming) {
+      for (size_t index = chain->size() - 1; index > 0; index--) {
+        Block* block = chain->at(index - 1);
+        Block* next = chain->at(index);
+        if (dynmatch(BranchInst, branch, block->terminator())) {
+          if (dynmatch(Const, cond, branch->cond())) {
+            Block* taken = cond->value() ? branch->true_block() : branch->false_block();
+            Block* untaken = cond->value() ? branch->false_block() : branch->true_block();
+            if (taken == next) {
+              block->remove(branch);
+              Inst* first = *next->begin();
+              Inst* last = *next->rbegin();
+              next->remove(first, last);
+              block->add(first, last);
+              _section->remove(next);
+              if (--incoming[untaken] == 0 && untaken->successors().empty()) {
+                _section->remove(untaken);
+              }
+            }
+          }
+        }
+      }
+
+      Chain remaining;
+      for (Block* block : *chain) {
+        if (block->begin() != block->end()) {
+          remaining.add(block);
+        }
+      }
+      *chain = remaining;
     }
 
     void _init_values() {
