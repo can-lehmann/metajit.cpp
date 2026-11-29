@@ -325,6 +325,8 @@ Type Checks:
 
 ### DivS
 
+Signed division. A zero or poison divisor is undefined behaviour, as is dividing the minimum value or poison by -1.
+
 Arguments
 
 - **a**: `Value*`
@@ -338,6 +340,8 @@ Type Checks:
 - `is_int(a->type())`
 
 ### DivU
+
+Unsigned division. A zero or poison divisor is undefined behaviour.
 
 Arguments
 
@@ -353,6 +357,8 @@ Type Checks:
 
 ### ModS
 
+Signed remainder. A zero or poison divisor is undefined behaviour, as is dividing the minimum value or poison by -1.
+
 Arguments
 
 - **a**: `Value*`
@@ -366,6 +372,8 @@ Type Checks:
 - `is_int(a->type())`
 
 ### ModU
+
+Unsigned remainder. A zero or poison divisor is undefined behaviour.
 
 Arguments
 

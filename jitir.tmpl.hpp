@@ -637,6 +637,7 @@ namespace metajit {
     }
 
     bool has_side_effect() const;
+    bool could_trap() const;
     bool is_terminator() const;
     bool is_commutative() const;
     std::vector<Block*> successor_blocks() const;
@@ -1031,6 +1032,28 @@ namespace metajit {
   bool Inst::has_side_effect() const {
     return dynamic_cast<const StoreInst*>(this) ||
            dynamic_cast<const CallInst*>(this);
+  }
+
+  bool Inst::could_trap() const {
+    if (dynmatch(const LoadInst, load, this)) {
+      return !load->flags().has(LoadFlags::InBounds);
+    }
+    bool is_signed = dynamic_cast<const DivSInst*>(this) ||
+                     dynamic_cast<const ModSInst*>(this);
+    if (is_signed ||
+        dynamic_cast<const DivUInst*>(this) ||
+        dynamic_cast<const ModUInst*>(this)) {
+      Const* divisor = dynamic_cast<Const*>(arg(1));
+      if (!divisor || divisor->value() == 0) {
+        return true;
+      }
+      if (is_signed && divisor->value() == type_mask(type())) {
+        Const* dividend = dynamic_cast<Const*>(arg(0));
+        return !dividend || dividend->value() == uint64_t(1) << (type_width(type()) - 1);
+      }
+      return false;
+    }
+    return has_side_effect();
   }
 
   bool Inst::is_terminator() const {
@@ -3825,34 +3848,28 @@ namespace metajit {
         }
 
       static Bits div_u(Type type, uint64_t a, uint64_t b) {
-        if (b == 0) {
-          return Bits::poison(type);
-        }
+        assert(b != 0 && "Division by zero is undefined behaviour");
         return Bits::constant(type, a / b);
       }
 
       static Bits div_s(Type type, uint64_t a, uint64_t b) {
-        if (b == 0 ||
-            (a == (uint64_t(1) << (type_width(type) - 1)) && b == type_mask(type))) {
-          return Bits::poison(type);
-        }
+        assert(b != 0 && "Division by zero is undefined behaviour");
+        assert((a != (uint64_t(1) << (type_width(type) - 1)) || b != type_mask(type)) &&
+               "Signed division overflow is undefined behaviour");
         uint64_t res = 0;
         switch_type(/)
         return Bits::constant(type, res);
       }
 
       static Bits mod_u(Type type, uint64_t a, uint64_t b) {
-        if (b == 0) {
-          return Bits::poison(type);
-        }
+        assert(b != 0 && "Division by zero is undefined behaviour");
         return Bits::constant(type, a % b);
       }
 
       static Bits mod_s(Type type, uint64_t a, uint64_t b) {
-        if (b == 0 ||
-            (a == (uint64_t(1) << (type_width(type) - 1)) && b == type_mask(type))) {
-          return Bits::poison(type);
-        }
+        assert(b != 0 && "Division by zero is undefined behaviour");
+        assert((a != (uint64_t(1) << (type_width(type) - 1)) || b != type_mask(type)) &&
+               "Signed division overflow is undefined behaviour");
         uint64_t res = 0;
         switch_type(%)
         return Bits::constant(type, res);
@@ -3938,11 +3955,6 @@ namespace metajit {
       propagating_binop(operator*, type, Bits::constant(type, value * other.value))
       propagating_binop(mul_high_u, type, Bits::constant(type, uint64_t((__uint128_t(value) * other.value) >> type_width(type))))
 
-      propagating_binop(div_u, type, div_u(type, value, other.value))
-      propagating_binop(div_s, type, div_s(type, value, other.value))
-      propagating_binop(mod_u, type, mod_u(type, value, other.value))
-      propagating_binop(mod_s, type, mod_s(type, value, other.value))
-
       propagating_binop(operator&, type, Bits::constant(type, value & other.value))
       propagating_binop(operator|, type, Bits::constant(type, value | other.value))
       propagating_binop(operator^, type, Bits::constant(type, value ^ other.value))
@@ -3966,6 +3978,25 @@ namespace metajit {
       propagating_binop(lt_f_o, Type::Bool, lt_f_o(type, value, other.value))
 
       #undef propagating_binop
+
+      #define division_binop(name, is_signed) \
+        Bits name(const Bits& other) const { \
+          assert(!other.is_poison && "Division by poison is undefined behaviour"); \
+          if (is_poison) { \
+            assert(other.value != 0 && "Division by zero is undefined behaviour"); \
+            assert((!is_signed || other.value != type_mask(type)) && \
+                   "Signed division overflow is undefined behaviour"); \
+            return Bits::poison(type); \
+          } \
+          return name(type, value, other.value); \
+        }
+
+      division_binop(div_u, false)
+      division_binop(div_s, true)
+      division_binop(mod_u, false)
+      division_binop(mod_s, true)
+
+      #undef division_binop
 
       Bits resize_u(Type to) const {
         if (is_poison) {
@@ -5185,7 +5216,7 @@ namespace metajit {
           inst->substitute_args(substs);
 
           if (dynmatch(LoadInst, load, inst)) {
-            if (load->aliasing() < 0 && load->flags().has(LoadFlags::InBounds)) {
+            if (load->aliasing() < 0 && !load->could_trap()) {
               if (!current_values[-load->aliasing()]) {
                 bool is_ptr_loop_invariant = !load->ptr()->is_named() || ((NamedValue*) load->ptr())->name() < loop->first_name();
                 if (is_ptr_loop_invariant) {
@@ -5291,9 +5322,8 @@ namespace metajit {
         for (auto inst_it = block->begin(); inst_it != block->end(); ) {
           Inst* inst = *inst_it;
 
-          if (inst->has_side_effect() ||
+          if (inst->could_trap() ||
               inst->is_terminator() ||
-              dynamic_cast<StoreInst*>(inst) ||
               dynamic_cast<CommentInst*>(inst) ||
               dynamic_cast<MetadataInst*>(inst)) {
             inst_it++;
@@ -5311,10 +5341,9 @@ namespace metajit {
 
           if (invariant) {
             if (dynmatch(LoadInst, load, inst)) {
-              invariant = load->flags().has(LoadFlags::InBounds) &&
-                          (load->flags().has(LoadFlags::Pure) ||
-                           (!has_unknown_memory_write && load->aliasing() < 0 &&
-                            !stores[-load->aliasing()]));
+              invariant = load->flags().has(LoadFlags::Pure) ||
+                          (!has_unknown_memory_write && load->aliasing() < 0 &&
+                           !stores[-load->aliasing()]);
             }
           }
 

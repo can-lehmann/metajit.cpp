@@ -30,6 +30,7 @@ class ConcreteValue:
     type: ConcreteType
     value: int
     poison: bool
+    ub: bool = False
 
 
 @dataclass(frozen=True)
@@ -59,11 +60,15 @@ class UnprovedWidthsWarning(UserWarning):
 
 def concrete_value(value, model):
     return ConcreteValue(value.type, model.eval(value.bits, model_completion=True).as_long(),
-                         z3.is_true(model.eval(value.poison, model_completion=True)))
+                         z3.is_true(model.eval(value.poison, model_completion=True)),
+                         z3.is_true(model.eval(value.ub, model_completion=True)))
 
 
 def format_value(value):
-    return f"{value.type.name} = {value.value}, poison={str(value.poison).lower()}"
+    result = f"{value.type.name} = {value.value}, poison={str(value.poison).lower()}"
+    if value.ub:
+        result += ", undefined behaviour"
+    return result
 
 
 class Prover:
@@ -310,9 +315,11 @@ class Prover:
         if self.query(self.checked.rule, self.conditions) == z3.unsat:
             self.error(self.checked.rule, "checks cannot hold for this type instantiation; "
                        "restrict the types with where")
-        if self.query(self.checked.rule, self.conditions, z3.Not(self.before.poison)) == z3.unsat:
-            self.error(self.checked.rule, "source is always poison under its checks for this type "
-                       "instantiation; restrict the types with where")
+        defined = z3.Not(self.before.ub)
+        if self.query(self.checked.rule, self.conditions, defined,
+                      z3.Not(self.before.poison)) == z3.unsat:
+            self.error(self.checked.rule, "source is always poison or undefined under its checks "
+                       "for this type instantiation; restrict the types with where")
         if not refinement:
             return
         self.after = self.pattern(self.checked.rule.replacement)
@@ -325,8 +332,9 @@ class Prover:
             splits = [(self.select_condition, 2)]
         elif len(self.shift_counts) >= 2:
             splits = [(count, count.size()) for count in self.shift_counts[:2]]
-        if self.query(self.checked.rule, self.conditions, z3.Not(self.before.poison), violation,
-                      splits=splits) == z3.sat:
+        if (self.query(self.checked.rule, self.conditions, defined, self.after.ub) == z3.sat or
+                self.query(self.checked.rule, self.conditions, defined,
+                           z3.Not(self.before.poison), violation, splits=splits) == z3.sat):
             self.error(self.checked.rule, "could not prove refinement", self.solver.model())
 
 

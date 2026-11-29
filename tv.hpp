@@ -474,17 +474,20 @@ namespace metajit {
 
         #define binop_divmod(InstType, expression, is_signed) \
           else if (dynamic_cast<InstType*>(inst)) { \
-            z3::expr a = emit(inst->arg(0)).value(); \
-            z3::expr b = emit(inst->arg(1)).value(); \
-            ValueState result(inst->type(), expression); \
-            result.set_poison(input_poison(inst) || \
-                              b == _context.bv_val(0, type_width(inst->type()))); \
+            ValueState a_state = emit(inst->arg(0)); \
+            ValueState b_state = emit(inst->arg(1)); \
+            z3::expr a = a_state.value(); \
+            z3::expr b = b_state.value(); \
+            size_t width = type_width(inst->type()); \
+            z3::expr ub = b_state.is_poison() || b == _context.bv_val(0, width); \
             if (is_signed) { \
-              size_t width = type_width(inst->type()); \
-              result.set_poison(result.is_poison() || \
-                (a == _context.bv_val(uint64_t(1) << (width - 1), width) && \
-                 b == _context.bv_val(type_mask(inst->type()), width))); \
+              ub = ub || (b == _context.bv_val(type_mask(inst->type()), width) && \
+                (a_state.is_poison() || \
+                 a == _context.bv_val(uint64_t(1) << (width - 1), width))); \
             } \
+            _blocks.at(block).ub = _blocks.at(block).ub || (_blocks.at(block).active && ub); \
+            ValueState result(inst->type(), expression); \
+            result.set_poison(a_state.is_poison()); \
             return result; \
           }
 
@@ -555,7 +558,8 @@ namespace metajit {
       }
     public:
       // Returns a Z3 boolean that is true iff any reachable path through the
-      // section hits undefined behavior (branching/storing/loading on poison).
+      // section hits undefined behavior (branching/storing/loading on poison
+      // or an undefined division).
       z3::expr has_ub() const {
         z3::expr result = _context.bool_val(false);
         for (const auto& [block, data] : _blocks) {
@@ -664,9 +668,9 @@ namespace metajit {
     };
 
     // Check that a section with a single Ptr entry arg never exhibits UB
-    // (branching/storing/loading on a poison value) for any possible memory
-    // contents.  Throws std::runtime_error if UB is reachable, or if Z3 times
-    // out (unknown result).
+    // (branching/storing/loading on a poison value or an undefined division)
+    // for any possible memory contents.  Throws std::runtime_error if UB is
+    // reachable, or if Z3 times out (unknown result).
     inline void check_no_ub(Section* section,
                             const std::string& name = "",
                             unsigned timeout_ms = 5000) {
@@ -763,10 +767,10 @@ namespace metajit {
       z3::solver solver(z3_context);
       solver.set("timeout", (unsigned) 5000); // 5 second timeout per query
 
-      // For each output slot, check refinement:
-      // before is NOT UB AND before result is NOT poison AND
-      // (after result IS poison OR values differ)
-      z3::expr counterexample = z3_context.bool_val(false);
+      // Check refinement: before is NOT UB AND (after IS UB OR for some output
+      // slot, before result is NOT poison AND
+      // (after result IS poison OR values differ))
+      z3::expr counterexample = after_cg.has_ub();
       for (const TVTestData::Output& output : data.outputs()) {
         ValueState ptr(Type::Ptr,
           data_ptr.value() + z3_context.bv_val(output.offset, type_width(Type::Ptr)),
@@ -777,17 +781,17 @@ namespace metajit {
         ValueState after_val  = after_cg.exit_memory_state().load(ptr, output.type);
 
         counterexample = counterexample || (
-          !before_cg.has_ub() &&
           !before_val.is_poison() &&
           (after_val.is_poison() || before_val.value() != after_val.value()));
       }
-      solver.add(counterexample.simplify());
+      solver.add((!before_cg.has_ub() && counterexample).simplify());
 
       z3::check_result result = solver.check();
       if (result == z3::sat) {
         z3::model model = solver.get_model();
         std::ostringstream stream;
         stream << "TV refinement counterexample found\n";
+        stream << "After UB: " << model.eval(after_cg.has_ub(), true) << "\n";
         stream << "Inputs:\n";
         for (size_t it = 0; it < data.entry_arg_types().size(); it++) {
           ValueState arg = before_cg.emit(before->entry()->arg(1 + it)).eval(model);

@@ -1245,7 +1245,7 @@ namespace metajit {
             emit_deps.push_back(emit_groups.at(arg));
           }
         }
-        bool ordered_emit = inst->has_side_effect() || dynamic_cast<LoadInst*>(inst) ||
+        bool ordered_emit = inst->could_trap() || dynamic_cast<LoadInst*>(inst) ||
                             is_lifetime_marker(inst);
         if (ordered_emit) {
           emit_deps.push_back(last_emit_group);
