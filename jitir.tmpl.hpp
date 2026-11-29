@@ -19,6 +19,7 @@
 #include <vector>
 #include <cassert>
 #include <cinttypes>
+#include <cmath>
 #include <functional>
 #include <unordered_map>
 #include <unordered_set>
@@ -4106,15 +4107,20 @@ namespace metajit {
         if (is_poison) {
           return Bits::poison(to);
         }
-        int64_t result;
+        float64_t input;
         switch (type) {
-          case Type::Float32: result = (int64_t) bit_cast<float32_t>((uint32_t) value); break;
-          case Type::Float64: result = (int64_t) bit_cast<float64_t>(value); break;
+          case Type::Float32: input = bit_cast<float32_t>((uint32_t) value); break;
+          case Type::Float64: input = bit_cast<float64_t>(value); break;
           default:
             assert(false && "Unsupported type for float_to_int_s");
             return Bits::poison(to);
         }
-        return Bits::constant(to, (uint64_t) result);
+        float64_t truncated = std::trunc(input);
+        float64_t limit = uint64_t(1) << (type_width(to) - 1);
+        if (!(truncated >= -limit && truncated < limit)) {
+          return Bits::poison(to);
+        }
+        return Bits::constant(to, (uint64_t) (int64_t) truncated);
       }
 
       Bits bit_reverse() const {

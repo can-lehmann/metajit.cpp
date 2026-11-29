@@ -457,7 +457,8 @@ jitir = IR(
             type_checks = [
                 "is_float(a->type())",
                 "is_int(type)"
-            ]
+            ],
+            doc = "Convert a floating-point value to a signed integer, rounding towards zero. The result is poison if the input is NaN or the rounded value does not fit in the result type."
         ),
         Inst("ResizeF",
             args = [Arg("a"), Arg("type", Type("Type"))],
