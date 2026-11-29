@@ -1423,15 +1423,18 @@ namespace metajit {
       block->set_args(new_args);
     }
 
+    void add_args_to_jump(JumpInst* jump, const std::vector<Value*>& args) {
+      lwir::Span<Value*> new_args = alloc_span<Value*>(jump->arg_count() + args.size());
+      std::copy(jump->args().begin(), jump->args().end(), new_args.begin());
+      std::copy(args.begin(), args.end(), new_args.begin() + jump->arg_count());
+      jump->set_args(new_args);
+    }
+
     template <class Fn>
     void add_args_to_terminator(Block* source, const Fn& fn) {
       Inst* terminator = source->terminator();
       if (dynmatch(JumpInst, jump, terminator)) {
-        std::vector<Value*> additional_args = fn(jump->block());
-        lwir::Span<Value*> new_args = alloc_span<Value*>(jump->arg_count() + additional_args.size());
-        std::copy(jump->args().begin(), jump->args().end(), new_args.begin());
-        std::copy(additional_args.begin(), additional_args.end(), new_args.begin() + jump->arg_count());
-        jump->set_args(new_args);
+        add_args_to_jump(jump, fn(jump->block()));
       } else if (dynmatch(BranchInst, branch, terminator)) {
         #define succ(name) { \
           std::vector<Value*> additional_args = fn(branch->name()); \
@@ -5218,10 +5221,9 @@ namespace metajit {
 
       builder.add_args_to_block(loop->header(), args);
 
-      assert(dynamic_cast<JumpInst*>(loop->preheader()->terminator()));
-      builder.add_args_to_terminator(loop->preheader(), [&](Block*) {
-        return initial;
-      });
+      dynmatch(JumpInst, preheader_jump, loop->preheader()->terminator());
+      assert(preheader_jump);
+      builder.add_args_to_jump(preheader_jump, initial);
 
       std::vector<Value*> backedge_values;
       for (AliasingGroup group : arg_groups) {
@@ -5230,10 +5232,9 @@ namespace metajit {
         backedge_values.push_back(value);
       }
 
-      assert(dynamic_cast<JumpInst*>(loop->extent()->terminator()));
-      builder.add_args_to_terminator(loop->extent(), [&](Block*) {
-        return backedge_values;
-      });
+      dynmatch(JumpInst, extent_jump, loop->extent()->terminator());
+      assert(extent_jump);
+      builder.add_args_to_jump(extent_jump, backedge_values);
 
       for (Block* block : *loop->section()) {
         if (block == loop->preheader()) {
