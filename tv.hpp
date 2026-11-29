@@ -791,7 +791,7 @@ namespace metajit {
         z3::model model = solver.get_model();
         std::ostringstream stream;
         stream << "TV refinement counterexample found\n";
-        stream << "After UB: " << model.eval(after_cg.has_ub(), true) << "\n";
+        stream << "Undefined Behavior: " << model.eval(after_cg.has_ub(), true) << "\n";
         stream << "Inputs:\n";
         for (size_t it = 0; it < data.entry_arg_types().size(); it++) {
           ValueState arg = before_cg.emit(before->entry()->arg(1 + it)).eval(model);
