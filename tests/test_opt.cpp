@@ -4628,6 +4628,34 @@ b0(%0: Ptr):
 )", builder.section());
   });
 
+  suite.test("simplifycfg unreachable loop argument").run([]() {
+    Context context;
+    Allocator allocator;
+    std::istringstream input(R"(section {
+b0(%0: Ptr, %1: Bool):
+    Branch 0:Bool, true_block=b1, false_block=b4
+b1:
+    Jump 0:Bool, block=b2
+b2(%2: Bool):
+    Store %0, %2, flags={}, aliasing=0, offset=0
+    Branch %1, true_block=b3, false_block=b4
+b3:
+    Jump %2, block=b2
+b4:
+    Exit
+})");
+    Section* section = SectionReader<>::read_section(context, allocator, input);
+    section->set_ordering(BlockOrdering::Dominator);
+    check_simplifycfg(R"(section {
+b0(%0: Ptr, %1: Bool):
+  Jump block=b1
+b1:
+  Exit
+}
+)", section);
+    delete section;
+  });
+
   suite.test("block order loop").run([]() {
     Context context;
     Allocator allocator;
