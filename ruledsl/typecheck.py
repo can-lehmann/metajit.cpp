@@ -23,7 +23,7 @@ from .source import TypeCheckError
 from .types import BIT_TYPES, BOOL, ConcreteType, CONCRETE_TYPES, INT64, TypeConflict, TypeConstraints, TypeVar
 
 
-KNOWN_BITS_FUNCTIONS = frozenset({"known_zeros", "known_ones"})
+KNOWN_BITS_FUNCTIONS = frozenset({"known_zeros", "known_ones", "umin", "umax"})
 
 
 @dataclass(frozen=True)
@@ -250,7 +250,7 @@ class Checker:
             self.error(node, "KnownBits queries are not allowed in UsedBits rules")
         arities = {"width": 1, "bits": 2, "min": 2, "max": 2, "ctz": 1,
                    "bit_reverse": 1, "clz": 1, "mul_high_u": 2, "rot_l": 2, "rot_r": 2,
-                   "known_zeros": 1, "known_ones": 1}
+                   "known_zeros": 1, "known_ones": 1, "umin": 1, "umax": 1}
         if node.name not in arities:
             self.error(node, f"unknown calculation function {node.name!r}")
         if len(node.args) != arities[node.name]:

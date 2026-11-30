@@ -178,7 +178,10 @@ on the root operation or in a replacement.
 ### KnownBits conditions in Simplify/SimplifyTrace rules
 
 `known_zeros(x)` and `known_ones(x)` return compile-time masks with the same
-type as the matched value `x`. Their argument must be a name bound in the input
+type as the matched value `x`. For unsigned range checks, `umin(x)` and
+`umax(x)` give the smallest and largest values consistent with those bits.
+They equal `known_ones(x)` and `~known_zeros(x)`, respectively, at the width
+of `x`. All four queries take a name bound in the input
 pattern, including a matched constant. Masks can be used in calculations and
 `check` conditions, but cannot influence `where`, even through aliases.
 Fact-dependent rules participate only in simplification matching. The initial

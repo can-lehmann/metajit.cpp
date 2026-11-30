@@ -59,6 +59,22 @@ mask_shift_or_known_zero: And(ShrU(Or(x: T, y), Cshift) @single_use, Cmask)
 
 # Or
 
+# The comparisons with 1 and 2 produce the low two bits of (1 << x) >> 1.
+# KnownBits must prove x < width(T) before we introduce the variable shift.
+or_one_hot_seed: Or(ResizeU(Eq(x: S, 1)): T, Shl(ResizeU(Eq(x, 2)): T, 1))
+    where width(S) > 1 and width(T) > 1
+    check umax(x) < width(T)
+    => And(ShrU(Shl(1: T, ResizeU(x): T), 1), 3)
+
+# Here the comparison uses the full x and the shift uses its low T bits.
+# The range check ensures that narrowing preserves x (e.g. 263 narrows to 7 in Int8).
+or_one_hot_extend_narrowed: Or(And(ShrU(Shl(1: T, ResizeU(x: S): T), 1), Cmask), Shl(ResizeU(Eq(x, Cvalue)): T, Cshift))
+    where width(S) > width(T) and width(T) > 1
+    check Cshift < width(T) - 1 and Cvalue == bits(Cshift + 1, S)
+    check umax(x) < width(T)
+    Cnew = Cmask | (1 << Cshift)
+    => And(ShrU(Shl(1: T, ResizeU(x): T), 1), Cnew)
+
 or_redundant_operand: Or(x, y)
     check known_ones(x) | known_zeros(y) == -1
     => x
@@ -297,5 +313,5 @@ shl_or_constant_single_use: Shl(Or(x: T, C1) @single_use, C2)
 # LtU
 
 lt_u_select_known_range: LtU(Select(c, x, C1), C2)
-    check ~known_zeros(x) < C2 and C1 >= C2
+    check umax(x) < C2 and C1 >= C2
     => c

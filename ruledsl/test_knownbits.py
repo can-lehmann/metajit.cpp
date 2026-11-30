@@ -70,6 +70,8 @@ class KnownBitsTests(unittest.TestCase):
             "eq_extended_constant": (10, False, True),
             "not_eq_zero_single_use": (4, False, True),
             "eq_select_impossible": (5, True, False),
+            "or_one_hot_seed": (16, True, False),
+            "or_one_hot_extend_narrowed": (6, True, False),
             "lt_u_select_known_range": (4, True, False),
             "xor_or_operand_single_use": (5, False, True),
             "and_xor_operand_single_use": (5, False, True),
@@ -89,6 +91,21 @@ class KnownBitsTests(unittest.TestCase):
             with self.subTest(rule=rule.rule.name):
                 self.assertEqual((len(rule.instantiations), rule.requires_facts,
                                   rule.requires_use_counts), expected[rule.rule.name])
+
+    def test_umin_is_known_ones(self):
+        source = "bound: Xor(x, x)\n    C = umin(x) ^ known_ones(x)\n    => C\n"
+        rule, = prove(source)
+        self.assertTrue(rule.requires_facts)
+        self.assertEqual(len(rule.instantiations), len(BIT_TYPES))
+        guard = "lower_bound: LtU(x, C)\n    check umin(x) >= C\n    => 0\n"
+        code = generate("", include_simplify=True, simplify_source=guard)
+        self.assertIn("->known_ones(", code)
+
+    def test_umax_is_width_limited_complement_of_known_zeros(self):
+        source = "bound: Xor(x, x)\n    C = umax(x) ^ ~known_zeros(x)\n    => C\n"
+        rule, = prove(source)
+        self.assertTrue(rule.requires_facts)
+        self.assertEqual(len(rule.instantiations), len(BIT_TYPES))
 
     def test_masks_have_the_matched_type(self):
         rule, = check("mask: Or(x: T, 0)\n    C = known_zeros(x) | known_ones(x)\n    => C\n")

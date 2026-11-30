@@ -243,7 +243,13 @@ class RuleLowerer:
             if node.name in KNOWN_BITS_FUNCTIONS:
                 if not hasattr(self.parent, "facts"):
                     raise ValueError("KnownBits queries require the simplification backend")
-                return member_call(self.parent.facts, node.name, self.values[node.args[0].name])
+                value = self.values[node.args[0].name]
+                if node.name == "umax":
+                    zeros = member_call(self.parent.facts, "known_zeros", value)
+                    return self.mask(node, ir.Unary("~", zeros))
+                if node.name == "umin":
+                    return member_call(self.parent.facts, "known_ones", value)
+                return member_call(self.parent.facts, node.name, value)
             args = tuple(self.expression(arg, inline) for arg in node.args)
             if node.name == "width":
                 expression = call("uint64_t", call("type_width", *args))
