@@ -5718,7 +5718,14 @@ namespace metajit {
                 externally_used_args.insert(block);
               }
               for (size_t i = 0; i < target->args().size(); i++) {
-                substs[target->args().at(i)] = resolve_substitution(jump->arg(i), substs);
+                Arg* target_arg = target->args().at(i);
+                Value* value = resolve_substitution(jump->arg(i), substs);
+                if (dynmatch(Arg, arg, value)) {
+                  if (arg->index() < target->args().size() && target->args().at(arg->index()) == arg) {
+                    value = builder.build_poison(target_arg->type());
+                  }
+                }
+                substs[target_arg] = value;
               }
               for (Inst* inst : *target) {
                 inst->substitute_args_iterated(substs);
