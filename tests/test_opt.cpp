@@ -4683,6 +4683,29 @@ b1:
     delete section;
   });
 
+  suite.test("simplifycfg remove duplicate edges").run([]() {
+    Context context;
+    Allocator allocator;
+    std::istringstream input(R"(section {
+b0(%0: Bool):
+    Branch 0:Bool, true_block=b1, false_block=b3
+b1:
+    Branch %0, true_block=b2, false_block=b2
+b2:
+    Exit
+b3:
+    Exit
+})");
+    Section* section = SectionReader<>::read_section(context, allocator, input);
+    section->set_ordering(BlockOrdering::Natural);
+    check_simplifycfg(R"(section {
+b0(%0: Bool):
+  Exit
+}
+)", section);
+    delete section;
+  });
+
   suite.test("block order loop").run([]() {
     Context context;
     Allocator allocator;

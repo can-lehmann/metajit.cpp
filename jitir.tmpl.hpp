@@ -5502,7 +5502,9 @@ namespace metajit {
 
     void remove_from_incoming(Block* from, Block* to) {
       auto& to_incoming = incoming[to->name()];
-      to_incoming.erase(std::remove(to_incoming.begin(), to_incoming.end(), from), to_incoming.end());
+      auto it = std::find(to_incoming.begin(), to_incoming.end(), from);
+      assert (it != to_incoming.end());
+      to_incoming.erase(it);
       // if to has no more incoming edges and is not the entry, we can remove it
       if (to != _section->entry() && to_incoming.empty()) {
         remove(to);
