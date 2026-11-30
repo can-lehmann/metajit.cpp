@@ -2350,12 +2350,15 @@ namespace metajit {
 
   Value* resolve_substitution(Value* value, NameMap<Value*>& substs) {
     Value* replacement = value;
+    size_t steps = 0;
     while (replacement->is_named() && ((NamedValue*) replacement)->name() < substs.size()) {
       Value* next = substs[(NamedValue*) replacement];
       if (!next) {
         break;
       }
       replacement = next;
+      steps++;
+      assert(steps <= substs.size() && "Cycle in substitutions");
     }
     while (value != replacement) {
       Value*& next = substs[(NamedValue*) value];
@@ -2374,8 +2377,11 @@ namespace metajit {
 
   Value* resolve_substitution(Value* value, std::map<Value*, Value*>& substs) {
     Value* replacement = value;
+    size_t steps = 0;
     while (substs.find(replacement) != substs.end()) {
       replacement = substs.at(replacement);
+      steps++;
+      assert(steps <= substs.size() && "Cycle in substitutions");
     }
     while (value != replacement) {
       Value* next = substs.at(value);
