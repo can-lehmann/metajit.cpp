@@ -409,9 +409,6 @@ or_reassoc_redundant_constant: Or(Or(x, C1), C2)
     check C1 | C2 == C1
     => Or(x, C1) # reuse inner op
 
-# Bit s of (1 << x) >> 1 is set exactly when x == s + 1 for an in-range shift.
-# Cmask tracks the decoder bits already present. OR-ing in (x == s + 1) << s
-# therefore just sets bit s in Cmask, leaving the same shape for the next fold.
 or_one_hot_extend: Or(And(ShrU(Shl(1: T, ResizeU(x: S): T), 1), Cmask), Shl(ResizeU(Eq(x, Cvalue)): T, Cshift))
     where width(S) > 1 and width(S) < width(T)
     check Cshift < width(T) - 1 and Cvalue == bits(Cshift + 1, S)
