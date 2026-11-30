@@ -251,8 +251,10 @@ class Prover:
                                     z3.Implies(z3.Not(operand.poison),
                                                z3.And(operand.bits & zeros == 0,
                                                       operand.bits & ones == ones)))
-                masks = self.known_bits[name]
-                return Calculation(masks[0 if node.name == "known_zeros" else 1], valid)
+                zeros, ones = self.known_bits[name]
+                if node.name == "umax":
+                    return Calculation(~zeros, valid)
+                return Calculation(zeros if node.name == "known_zeros" else ones, valid)
             args = [self.expression(arg) for arg in node.args]
             valid = z3.And(*(arg.valid for arg in args))
             if node.name == "width":

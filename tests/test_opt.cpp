@@ -3547,6 +3547,68 @@ void test_fold_select_unselected_poison() {
   }
 }
 
+void check_one_hot_decoder(Type address_type, Type result_type) {
+  unsigned width = type_width(result_type);
+  unsigned prefix_width = width / 2 - 1;
+  for (bool bounded : {true, false}) {
+    Context context;
+    Allocator allocator;
+    Section section(context, allocator);
+    Builder builder(&section);
+    Block* block = builder.build_block({Type::Ptr, address_type});
+    builder.move_to_end(block);
+    Value* addr = block->arg(1);
+    if (bounded) {
+      addr = builder.build_and(addr, builder.build_const(address_type, width - 1));
+    }
+    Value* prefix = builder.build_const(result_type, 0);
+    for (unsigned i = 1; i < width; i++) {
+      Value* match = builder.build_eq(addr, builder.build_const(address_type, i));
+      Value* lane = builder.build_resize_u(match, result_type);
+      if (i == 1) {
+        prefix = lane;
+      } else {
+        lane = builder.build_shl(lane, builder.build_const(result_type, i - 1));
+        prefix = builder.build_or(lane, prefix);
+      }
+      if (i == prefix_width) {
+        builder.build_store(block->arg(0), prefix, 0, 0);
+      }
+    }
+    StoreInst* output = builder.build_store(block->arg(0), prefix, 0, 8);
+    builder.build_exit();
+    section.order_blocks(BlockOrdering::Dominator);
+    Simplify::run(&section, 3);
+    unittest_assert(!section.verify(std::cout));
+    if (bounded) {
+      unittest_assert(dynamic_cast<ShrUInst*>(output->value()));
+    }
+    for (unsigned sample = 0; sample < 258; sample++) {
+      uint64_t raw = sample;
+      if (sample >= 256) {
+        uint64_t high_bit = uint64_t(1) << (type_width(address_type) - 1);
+        raw = sample == 256 ? high_bit | 3 : type_mask(address_type);
+      }
+      uint64_t results[2] = {};
+      Interpreter interpreter(&section, {Interpreter::Bits::constant(results),
+                                        Interpreter::Bits::constant(address_type, raw)});
+      unittest_assert(interpreter.run() == Interpreter::Event::Exit);
+      uint64_t index = bounded ? raw & (width - 1) : raw;
+      uint64_t expected = index >= 1 && index < width ? uint64_t(1) << (index - 1) : 0;
+      unittest_assert(results[0] == (expected & ((uint64_t(1) << prefix_width) - 1)));
+      unittest_assert(results[1] == expected);
+    }
+  }
+}
+
+void test_simplify_one_hot_decoder() {
+  for (Type address : {Type::Int8, Type::Int16, Type::Int32, Type::Int64}) {
+    for (Type result : {Type::Int8, Type::Int16, Type::Int32, Type::Int64}) {
+      check_one_hot_decoder(address, result);
+    }
+  }
+}
+
 void test_knownbits_variable_shift_witness() {
   check_simplify_text(R"(section {
 b0(%0: Ptr, %5787: Int8):
@@ -3643,6 +3705,7 @@ int main(int argc, char** argv) {
   suite.test("saturating use counts").run(test_saturating_use_counts);
   suite.test("saturating use counts saturation").run(test_saturating_use_counts_saturation);
   suite.test("saturating use counts loop").run(test_saturating_use_counts_loop);
+  suite.test("simplify one hot decoder").run(test_simplify_one_hot_decoder);
   suite.test("simplify skip dead").run(test_simplify_skip_dead);
   suite.test("knownbits variable shift witness").run(test_knownbits_variable_shift_witness);
 

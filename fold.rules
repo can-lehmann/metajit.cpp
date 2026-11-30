@@ -409,6 +409,18 @@ or_reassoc_redundant_constant: Or(Or(x, C1), C2)
     check C1 | C2 == C1
     => Or(x, C1) # reuse inner op
 
+or_one_hot_extend: Or(And(ShrU(Shl(1: T, ResizeU(x: S): T), 1), Cmask), Shl(ResizeU(Eq(x, Cvalue)): T, Cshift))
+    where width(S) > 1 and width(S) < width(T)
+    check Cshift < width(T) - 1 and Cvalue == bits(Cshift + 1, S)
+    Cnew = Cmask | (1 << Cshift)
+    => And(ShrU(Shl(1: T, ResizeU(x): T), 1), Cnew)
+
+or_one_hot_extend_same_width: Or(And(ShrU(Shl(1: T, x), 1), Cmask), Shl(ResizeU(Eq(x, Cvalue)): T, Cshift))
+    where width(T) > 1
+    check Cshift < width(T) - 1 and Cvalue == Cshift + 1
+    Cnew = Cmask | (1 << Cshift)
+    => And(ShrU(Shl(1: T, x), 1), Cnew)
+
 or_and_common_operand: Or(And(x, y), And(x, z))
     => And(x, Or(y, z))
 
