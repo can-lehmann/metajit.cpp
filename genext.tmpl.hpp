@@ -716,6 +716,8 @@ namespace metajit {
     Value* _reentry_fn = nullptr;
 
     GenExtSymbols _syms;
+    Const* _false_const = nullptr;
+    Const* _true_const = nullptr;
 
     Value* emit_arg(Value* value) {
       if (dynmatch(Const, constant, value)) {
@@ -989,16 +991,27 @@ namespace metajit {
       _is_const[load] = is_const_load;
     }
 
-    Value* emit_build_guard_begin(Value* value, Value*& needs_closure) {
-      Value* expected = emit_arg(value);
-      Value* expected_const = _builder.build_call(
+    Value* emit_build_const_fast(Value* value) {
+      if (value->type() == Type::Bool) {
+        return _builder.fold_select(
+          _builder.build_freeze(value),
+          _builder.build_const(Type::Ptr, (uint64_t)(void*) _true_const),
+          _builder.build_const(Type::Ptr, (uint64_t)(void*) _false_const)
+        );
+      }
+      return _builder.build_call(
         _syms.build_const_fast, Type::Ptr,
         {
           _jitir_builder,
-          _builder.build_const(Type::Int32, (uint64_t)expected->type()),
-          _builder.build_resize_u(expected, Type::Int64)
+          _builder.build_const(Type::Int32, (uint64_t)value->type()),
+          _builder.build_resize_u(value, Type::Int64)
         }
       );
+    }
+
+    Value* emit_build_guard_begin(Value* value, Value*& needs_closure) {
+      Value* expected = emit_arg(value);
+      Value* expected_const = emit_build_const_fast(expected);
 
       Value* success_built = _builder.build_call(_syms.build_eq, Type::Ptr, {
         _jitir_builder,
@@ -1144,14 +1157,7 @@ namespace metajit {
             }
           } else if (dynmatch(AssumeConstInst, assume_const, inst)) {
             if (is_int_or_bool(assume_const->type())) {
-              return _builder.build_call(
-                _syms.build_const_fast, Type::Ptr,
-                {
-                  _jitir_builder,
-                  _builder.build_const(Type::Int32, (uint64_t)inst->type()),
-                  _builder.build_resize_u(emit_arg(inst), Type::Int64)
-                }
-              );
+              return emit_build_const_fast(emit_arg(inst));
             } else {
               return emit_built_arg(assume_const->arg(0));
             }
@@ -1165,14 +1171,7 @@ namespace metajit {
           if (is_int_or_bool(inst->type())) {
             auto trace_const = [&]() -> Value* {
               if (_trace_capabilities.can_trace_const(inst)) {
-                return _builder.build_call(
-                  _syms.build_const_fast, Type::Ptr,
-                  {
-                    _jitir_builder,
-                    _builder.build_const(Type::Int32, (uint64_t)inst->type()),
-                    _builder.build_resize_u(emit_arg(inst), Type::Int64)
-                  }
-                );
+                return emit_build_const_fast(emit_arg(inst));
               }
 
               return _builder.build_const(Type::Ptr, 0);
@@ -1411,6 +1410,8 @@ namespace metajit {
       _values.init(section);
 
       _syms = GenExtSymbols(_genext_section->context());
+      _false_const = _section->context().build_const(Type::Bool, 0);
+      _true_const = _section->context().build_const(Type::Bool, 1);
 
       std::vector<Type> entry_arg_types;
       for (Arg* arg : section->entry()->args()) {

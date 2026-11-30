@@ -2117,7 +2117,7 @@ namespace metajit {
         _exact_loads[-aliasing] = nullptr;
         return Builder::build_store(ptr, value, flags, aliasing, offset);
       } else {
-        if (aliasing > 0 && _memory[aliasing].load(ptr, offset, value->type()) == value) {
+        if (aliasing > 0 && is_always_equal(_memory[aliasing].load(ptr, offset, value->type()), value)) {
           return nullptr;
         }
         bool noop_store = false;
@@ -2350,12 +2350,15 @@ namespace metajit {
 
   Value* resolve_substitution(Value* value, NameMap<Value*>& substs) {
     Value* replacement = value;
+    size_t steps = 0;
     while (replacement->is_named() && ((NamedValue*) replacement)->name() < substs.size()) {
       Value* next = substs[(NamedValue*) replacement];
       if (!next) {
         break;
       }
       replacement = next;
+      steps++;
+      assert(steps <= substs.size() && "Cycle in substitutions");
     }
     while (value != replacement) {
       Value*& next = substs[(NamedValue*) value];
@@ -2374,8 +2377,11 @@ namespace metajit {
 
   Value* resolve_substitution(Value* value, std::map<Value*, Value*>& substs) {
     Value* replacement = value;
+    size_t steps = 0;
     while (substs.find(replacement) != substs.end()) {
       replacement = substs.at(replacement);
+      steps++;
+      assert(steps <= substs.size() && "Cycle in substitutions");
     }
     while (value != replacement) {
       Value* next = substs.at(value);
@@ -4969,6 +4975,39 @@ namespace metajit {
           }
         }
       }
+      _merge_constant_branches(chain, incoming);
+    }
+
+    void _merge_constant_branches(Chain* chain, BlockMap<size_t>& incoming) {
+      for (size_t index = chain->size() - 1; index > 0; index--) {
+        Block* block = chain->at(index - 1);
+        Block* next = chain->at(index);
+        if (dynmatch(BranchInst, branch, block->terminator())) {
+          if (dynmatch(Const, cond, branch->cond())) {
+            Block* taken = cond->value() ? branch->true_block() : branch->false_block();
+            Block* untaken = cond->value() ? branch->false_block() : branch->true_block();
+            if (taken == next) {
+              block->remove(branch);
+              Inst* first = *next->begin();
+              Inst* last = *next->rbegin();
+              next->remove(first, last);
+              block->add(first, last);
+              _section->remove(next);
+              if (--incoming[untaken] == 0 && untaken->successors().empty()) {
+                _section->remove(untaken);
+              }
+            }
+          }
+        }
+      }
+
+      Chain remaining;
+      for (Block* block : *chain) {
+        if (block->begin() != block->end()) {
+          remaining.add(block);
+        }
+      }
+      *chain = remaining;
     }
 
     void _init_values() {
@@ -5415,6 +5454,7 @@ namespace metajit {
     std::vector<bool> scheduled;
     std::unordered_set<Block*> externally_used_args;
     std::queue<Block*> todo;
+    std::unordered_set<Block*> threaded;
     Builder builder;
     bool changes = false;
 
@@ -5529,7 +5569,9 @@ namespace metajit {
         JumpInst* jump = jump_opt.value();
         Block* final_target = jump->block();
         if (jump->arg_count() == 0 &&
-            target->args().size() == 0) {
+            target->args().size() == 0 &&
+            threaded.find(final_target) == threaded.end()) {
+          threaded.insert(target);
           if (is_true) {
             branch->set_true_block(final_target);
           } else {
@@ -5588,6 +5630,7 @@ namespace metajit {
         Block* block = todo.front();
         todo.pop();
         scheduled[block->name()] = false;
+        threaded.clear();
         if (removed.at(block->name())) {
           continue;
         }
@@ -5711,7 +5754,8 @@ namespace metajit {
             if (jump_opt.has_value()) {
               JumpInst* target_jump = jump_opt.value();
               Block* final_target = target_jump->block();
-              if (incoming[final_target->name()].size() > 1) {
+              if (incoming[final_target->name()].size() > 1 && threaded.find(final_target) == threaded.end()) {
+                threaded.insert(target);
                 std::map<Value*, Value*> local_substs;
                 for (size_t i = 0; i < target->args().size(); i++) {
                   local_substs[target->args().at(i)] = jump->arg(i);
