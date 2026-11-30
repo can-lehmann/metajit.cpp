@@ -5415,6 +5415,7 @@ namespace metajit {
     std::vector<bool> scheduled;
     std::unordered_set<Block*> externally_used_args;
     std::queue<Block*> todo;
+    std::vector<Block*> threaded;
     Builder builder;
     bool changes = false;
 
@@ -5498,6 +5499,10 @@ namespace metajit {
       return {};
     }
 
+    bool is_threaded(Block* block) const {
+      return std::find(threaded.begin(), threaded.end(), block) != threaded.end();
+    }
+
     void replace_cond_with_const(Value* cond, uint64_t const_value, Block* target) {
       if (target == _section->entry()) {
         return;
@@ -5529,7 +5534,9 @@ namespace metajit {
         JumpInst* jump = jump_opt.value();
         Block* final_target = jump->block();
         if (jump->arg_count() == 0 &&
-            target->args().size() == 0) {
+            target->args().size() == 0 &&
+            !is_threaded(final_target)) {
+          threaded.push_back(target);
           if (is_true) {
             branch->set_true_block(final_target);
           } else {
@@ -5588,6 +5595,7 @@ namespace metajit {
         Block* block = todo.front();
         todo.pop();
         scheduled[block->name()] = false;
+        threaded.clear();
         if (removed.at(block->name())) {
           continue;
         }
@@ -5704,7 +5712,8 @@ namespace metajit {
             if (jump_opt.has_value()) {
               JumpInst* target_jump = jump_opt.value();
               Block* final_target = target_jump->block();
-              if (incoming[final_target->name()].size() > 1) {
+              if (incoming[final_target->name()].size() > 1 && !is_threaded(final_target)) {
+                threaded.push_back(target);
                 std::map<Value*, Value*> local_substs;
                 for (size_t i = 0; i < target->args().size(); i++) {
                   local_substs[target->args().at(i)] = jump->arg(i);
