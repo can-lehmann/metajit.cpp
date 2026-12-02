@@ -1030,34 +1030,29 @@ namespace metajit {
         _builder.build_const(Type::Int64, _section->entry()->args().size())
       });
 
+      Value* arg_count = _builder.build_const(Type::Int64, 2 + closure.captures.size());
       Value* write = _builder.build_call(_syms.build_call, Type::Ptr, {
         _jitir_builder,
         emit_built_arg(Intrinsic::write_closure),
-        _builder.build_const(Type::Int64, 2 + closure.captures.size()),
+        arg_count,
         _builder.build_const(Type::Int32, (uint64_t) Type::Void),
         _builder.build_const(Type::Int32, (uint64_t) CallConv::Default),
         _builder.build_const(Type::Int32, (uint64_t) CallFlags::None),
         _builder.build_const(Type::Int32, 0)
       });
-      _builder.build_call(_syms.set_arg, Type::Void, {
-        write, _builder.build_const(Type::Int64, 1), closure_arg
-      });
+      Value* args = _builder.build_call(_syms.arg_data, Type::Ptr, {write, arg_count});
+      _builder.build_store(args, closure_arg, AliasingGroup(0), sizeof(Value*));
       Value* id = _builder.build_call(_syms.build_const_fast, Type::Ptr, {
         _jitir_builder,
         _builder.build_const(Type::Int32, (uint64_t) Type::Int32),
         _builder.build_const(Type::Int64, closure.id)
       });
-      _builder.build_call(_syms.set_arg, Type::Void, {
-        write, _builder.build_const(Type::Int64, 2), id
-      });
+      _builder.build_store(args, id, AliasingGroup(0), 2 * sizeof(Value*));
 
       size_t index = 3;
       for (const ReentryClosures::Capture& capture : closure.captures) {
-        _builder.build_call(_syms.set_arg, Type::Void, {
-          write,
-          _builder.build_const(Type::Int64, index++),
-          emit_built_arg(capture.value)
-        });
+        _builder.build_store(args, emit_built_arg(capture.value), AliasingGroup(0), index * sizeof(Value*));
+        index++;
       }
 
       if (_reentry_closures) {

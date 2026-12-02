@@ -709,6 +709,7 @@ class GenExtPlugin:
         struct = "struct GenExtSymbols {\n"
         for inst in ir.insts:
             struct += f"  Symbol* {inst.format_builder_name(ir)} = nullptr;\n"
+        struct += "  Symbol* arg_data = nullptr;\n"
         struct += "  Symbol* set_arg = nullptr;\n"
         struct += "  Symbol* build_const_fast = nullptr;\n"
         struct += "  Symbol* build_shared_alloca = nullptr;\n"
@@ -722,6 +723,7 @@ class GenExtPlugin:
         for inst in ir.insts:
             name = f"jitir_{inst.format_builder_name(ir)}"
             struct += f"    {inst.format_builder_name(ir)} = context.build_symbol(Type::Ptr, \"{name}\");\n"
+        struct += '    arg_data = context.build_symbol(Type::Ptr, "jitir_arg_data");\n'
         struct += f"    set_arg = context.build_symbol(Type::Ptr, \"jitir_set_arg\");\n"
         struct += f"    build_const_fast = context.build_symbol(Type::Ptr, \"jitir_build_const_fast\");\n"
         struct += f"    build_shared_alloca = context.build_symbol(Type::Ptr, \"jitir_build_shared_alloca\");\n"
