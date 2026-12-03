@@ -91,6 +91,15 @@ namespace metajit {
         )
       );
 
+      module->getOrInsertFunction(
+        "jitir_arg_data",
+        llvm::FunctionType::get(
+          llvm::PointerType::get(context, 0),
+          {llvm::PointerType::get(context, 0), llvm::Type::getInt64Ty(context)},
+          false
+        )
+      );
+
       set_arg = module->getOrInsertFunction(
         "jitir_set_arg",
         llvm::FunctionType::get(
@@ -143,6 +152,12 @@ namespace metajit {
       return value && dynamic_cast<Const*>(value);
     }
 
+    void* jitir_arg_data(void* inst_ptr, uint64_t count) {
+      Inst* inst = (Inst*)inst_ptr;
+      assert(inst->arg_count() == count + 1);
+      return inst->args().data();
+    }
+
     void jitir_set_arg(void* inst_ptr, uint64_t index, void* value_ptr) {
       Inst* inst = (Inst*)inst_ptr;
       Value* value = (Value*)value_ptr;
@@ -173,6 +188,7 @@ namespace metajit {
     map_symbol(jitir_build_guard_end)
     map_symbol(jitir_entry_arg)
     map_symbol(jitir_is_const_inst)
+    map_symbol(jitir_arg_data)
     map_symbol(jitir_set_arg)
 
     #undef map_symbol
