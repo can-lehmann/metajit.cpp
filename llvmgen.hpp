@@ -208,6 +208,35 @@ namespace metajit {
       }
     }
 
+    llvm::Value* emit_load(Value* ptr, Type type, LoadFlags flags, AliasingGroup aliasing, uint64_t offset) {
+      llvm::LoadInst* result = _builder.CreateLoad(
+        emit_type(type),
+        emit_add_offset(emit_arg(ptr), offset)
+      );
+      if (flags.has(LoadFlags::Unaligned)) {
+        result->setAlignment(llvm::Align(1));
+      }
+      result->setVolatile(flags.has(LoadFlags::Volatile));
+      result->setMetadata(llvm::LLVMContext::MD_tbaa, tbaa_tag(aliasing));
+      if (flags.has(LoadFlags::Pure)) {
+        result->setMetadata(llvm::LLVMContext::MD_invariant_load, llvm::MDNode::get(_context, {}));
+      }
+      return result;
+    }
+
+    llvm::Value* emit_store(Value* ptr, Value* value, StoreFlags flags, AliasingGroup aliasing, uint64_t offset) {
+      llvm::StoreInst* result = _builder.CreateStore(
+        emit_arg(value),
+        emit_add_offset(emit_arg(ptr), offset)
+      );
+      if (flags.has(StoreFlags::Unaligned)) {
+        result->setAlignment(llvm::Align(1));
+      }
+      result->setVolatile(flags.has(StoreFlags::Volatile));
+      result->setMetadata(llvm::LLVMContext::MD_tbaa, tbaa_tag(aliasing));
+      return result;
+    }
+
     llvm::Value* emit_phi(Arg* arg) {
       return _builder.CreatePHI(emit_type(arg->type()), 0);
     }
@@ -261,30 +290,29 @@ namespace metajit {
           emit_type(ptr_to_int->type())
         );
       } else if (dynmatch(LoadInst, load, inst)) {
-        llvm::LoadInst* result = _builder.CreateLoad(
-          emit_type(load->type()),
-          emit_add_offset(emit_arg(load->arg(0)), load->offset())
-        );
-        if (load->flags().has(LoadFlags::Unaligned)) {
-          result->setAlignment(llvm::Align(1));
-        }
-        result->setVolatile(load->is_volatile());
-        result->setMetadata(llvm::LLVMContext::MD_tbaa, tbaa_tag(load->aliasing()));
-        if (load->flags().has(LoadFlags::Pure)) {
-          result->setMetadata(llvm::LLVMContext::MD_invariant_load, llvm::MDNode::get(_context, {}));
-        }
-        return result;
+        return emit_load(load->ptr(), load->type(), load->flags(), load->aliasing(), load->offset());
       } else if (dynmatch(StoreInst, store, inst)) {
-        llvm::StoreInst* result = _builder.CreateStore(
-          emit_arg(store->value()),
-          emit_add_offset(emit_arg(store->ptr()), store->offset())
-        );
-        if (store->flags().has(StoreFlags::Unaligned)) {
-          result->setAlignment(llvm::Align(1));
-        }
-        result->setVolatile(store->is_volatile());
-        result->setMetadata(llvm::LLVMContext::MD_tbaa, tbaa_tag(store->aliasing()));
+        return emit_store(store->ptr(), store->value(), store->flags(), store->aliasing(), store->offset());
+      } else if (dynmatch(CondLoadInst, load, inst)) {
+        llvm::Type* type = emit_type(load->type());
+        llvm::Value* loaded = nullptr;
+        llvm::BasicBlock* then_end = nullptr;
+        llvm::BasicBlock* else_end = nullptr;
+        emit_branch(emit_arg(load->enable()), [&]() {
+          loaded = emit_load(load->ptr(), load->type(), load->flags(), load->aliasing(), load->offset());
+          then_end = _builder.GetInsertBlock();
+        }, [&]() {
+          else_end = _builder.GetInsertBlock();
+        }, "cond_load_");
+        llvm::PHINode* result = _builder.CreatePHI(type, 2);
+        result->addIncoming(loaded, then_end);
+        result->addIncoming(llvm::PoisonValue::get(type), else_end);
         return result;
+      } else if (dynmatch(CondStoreInst, store, inst)) {
+        emit_branch(emit_arg(store->enable()), [&]() {
+          emit_store(store->ptr(), store->value(), store->flags(), store->aliasing(), store->offset());
+        }, [&]() {}, "cond_store_");
+        return nullptr;
       } else if (dynmatch(AllocaInst, alloca, inst)) {
         llvm::AllocaInst* llvm_alloca;
         if (_alloca_types.find(alloca) != _alloca_types.end() && _alloca_types.at(alloca) != Type::Void) {

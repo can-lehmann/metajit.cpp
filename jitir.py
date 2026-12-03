@@ -519,6 +519,38 @@ jitir = IR(
             type = "Type::Void",
             type_checks = ["ptr->type() == Type::Ptr"]
         ),
+        Inst("CondLoad",
+            args = [
+                Arg("ptr", getter=Getter.Always),
+                Arg("enable", getter=Getter.Always),
+                Arg("type", Type("Type")),
+                Arg("flags", Type("LoadFlags"), setter=True),
+                Arg("aliasing", Type("AliasingGroup"), setter=True),
+                Arg("offset", Type("uint64_t"), setter=True)
+            ],
+            type = "type",
+            type_checks = [
+                "ptr->type() == Type::Ptr",
+                "enable->type() == Type::Bool"
+            ],
+            doc = "Load if enable is true. Otherwise, memory is not accessed and the result is poison. A poison enable is undefined behaviour."
+        ),
+        Inst("CondStore",
+            args = [
+                Arg("ptr", getter=Getter.Always),
+                Arg("value", getter=Getter.Always),
+                Arg("enable", getter=Getter.Always),
+                Arg("flags", Type("StoreFlags"), setter=True),
+                Arg("aliasing", Type("AliasingGroup"), setter=True),
+                Arg("offset", Type("uint64_t"), setter=True)
+            ],
+            type = "Type::Void",
+            type_checks = [
+                "ptr->type() == Type::Ptr",
+                "enable->type() == Type::Bool"
+            ],
+            doc = "Store if enable is true. Otherwise, memory is not accessed. A poison enable is undefined behaviour."
+        ),
         Inst("Alloca",
             args = [
                 Arg("size", Type("uint64_t")),
