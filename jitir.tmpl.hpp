@@ -205,6 +205,11 @@ namespace metajit {
     return ((value << (count & mask)) | (value >> (-count & mask))) & type_mask(type);
   }
 
+  inline uint64_t shr_s(Type type, uint64_t value, uint64_t count) {
+    uint64_t shift = 64 - type_width(type);
+    return uint64_t(int64_t(value << shift) >> std::min<uint64_t>(shift + count, 63)) & type_mask(type);
+  }
+
   inline uint64_t bit_reverse(Type type, uint64_t value) {
     value = __builtin_bswap64(value);
     value = ((value >> 4) & 0x0f0f0f0f0f0f0f0full) | ((value & 0x0f0f0f0f0f0f0f0full) << 4);
@@ -1738,6 +1743,13 @@ namespace metajit {
         return build_poison(type);
       }
 
+      if (dynmatch(AddPtrInst, add_ptr, ptr)) {
+        if (dynmatch(Const, const_offset, add_ptr->offset())) {
+          ptr = add_ptr->ptr();
+          offset += const_offset->value();
+        }
+      }
+
       return build_cond_load(ptr, enable, type, flags, aliasing, offset);
     }
 
@@ -1747,6 +1759,13 @@ namespace metajit {
           return fold_store(ptr, value, flags, aliasing, offset);
         }
         return nullptr;
+      }
+
+      if (dynmatch(AddPtrInst, add_ptr, ptr)) {
+        if (dynmatch(Const, const_offset, add_ptr->offset())) {
+          ptr = add_ptr->ptr();
+          offset += const_offset->value();
+        }
       }
 
       return build_cond_store(ptr, value, enable, flags, aliasing, offset);

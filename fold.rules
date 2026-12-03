@@ -982,3 +982,8 @@ shr_s_zero: ShrS(x, 0)
 
 shr_s_zero_value: ShrS(0, x)
     => 0
+
+shr_s_constants: ShrS(C1: T, C2)
+    check C2 < width(T)
+    C = shr_s(C1, C2)
+    => C
