@@ -255,7 +255,7 @@ class RuleLowerer:
                 expression = call("uint64_t", call("type_width", *args))
             elif node.name == "bits":
                 expression = args[0]
-            elif node.name in {"bit_reverse", "clz"}:
+            elif node.name in {"bit_reverse", "clz", "shr_s"}:
                 expression = call("metajit::" + node.name, self.type_of(node), *args)
             elif node.name in {"rot_l", "rot_r"}:
                 count = args[1] if node.name == "rot_l" else ir.Unary("-", args[1])

@@ -127,6 +127,10 @@ of `C`. Both arguments and the result share a type. The calculation reduces
 `K` modulo that width. When folding a JITIR rotate, use `check K < width(T)`
 to preserve its out-of-range poison behavior.
 
+`shr_s(C, K)` shifts `C` right arithmetically at its inferred width. Both
+arguments and the result share a type. Like `>>`, it requires `K` to be less
+than that width.
+
 Compile-time Boolean results remain conditions in calculations and guards.
 When used as IR values, including operands of replacement operations, they
 materialize as `0: Bool` or `1: Bool`. They cannot be used as integer constants

@@ -269,6 +269,9 @@ class Prover:
                 value = z3.RotateLeft(args[0].value, args[1].value)
             elif node.name == "rot_r":
                 value = z3.RotateRight(args[0].value, args[1].value)
+            elif node.name == "shr_s":
+                value = args[0].value >> args[1].value
+                valid = z3.And(valid, z3.ULT(args[1].value, args[0].value.size()))
             elif node.name == "mul_high_u":
                 value = mul_high_u(args[0].value, args[1].value)
             elif node.name == "ctz":
