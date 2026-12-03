@@ -649,6 +649,10 @@ lt_u_independent_selects_and: LtU(Select(c, C1, C2), Select(d, C3, C4))
 lt_s_self: LtS(x, x)
     => 0
 
+lt_s_constants: LtS(C1, C2)
+    C = lt_s(C1, C2)
+    => C
+
 lt_s_nested_select_sign: LtS(Select(And(c, d), C1: T, Select(c, C2, C3)), 0)
     Csign = 1 << (width(T) - 1)
     check C1 & Csign != 0 and C2 & Csign != 0 and C3 & Csign == 0

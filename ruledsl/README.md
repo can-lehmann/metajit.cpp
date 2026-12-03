@@ -131,6 +131,9 @@ to preserve its out-of-range poison behavior.
 arguments and the result share a type. Like `>>`, it requires `K` to be less
 than that width.
 
+`lt_s(C1, C2)` compares `C1` and `C2` as signed integers at their inferred
+width. It is a condition, like `C1 < C2`.
+
 Compile-time Boolean results remain conditions in calculations and guards.
 When used as IR values, including operands of replacement operations, they
 materialize as `0: Bool` or `1: Bool`. They cannot be used as integer constants

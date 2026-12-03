@@ -257,6 +257,8 @@ class RuleLowerer:
                 expression = args[0]
             elif node.name in {"bit_reverse", "clz", "shr_s"}:
                 expression = call("metajit::" + node.name, self.type_of(node), *args)
+            elif node.name == "lt_s":
+                expression = call("metajit::lt_s", self.type_of(node.args[0]), *args)
             elif node.name in {"rot_l", "rot_r"}:
                 count = args[1] if node.name == "rot_l" else ir.Unary("-", args[1])
                 expression = call("metajit::rotate_left", self.type_of(node), args[0], count)
