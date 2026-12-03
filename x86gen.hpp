@@ -173,7 +173,6 @@ namespace metajit {
     Imm _imm;
     void* _data = nullptr;
     size_t _name = 0;
-    bool _skip_if_zero = false;
   public:
     X86Inst(Kind kind): _kind(kind) {}
     
@@ -195,9 +194,6 @@ namespace metajit {
     X86Inst& set_rm(const RM& rm) { _rm = rm; return *this; }
     X86Inst& set_imm(const Imm& imm) { _imm = imm; return *this; }
     X86Inst& set_data(void* data) { _data = data; return *this; }
-
-    bool skip_if_zero() const { return _skip_if_zero; }
-    X86Inst& set_skip_if_zero(bool skip_if_zero) { _skip_if_zero = skip_if_zero; return *this; }
 
     size_t name() const { return _name; }
     void set_name(size_t name) { _name = name; }
@@ -332,10 +328,6 @@ namespace metajit {
       return;
     }
 
-    if (_skip_if_zero) {
-      stream << "skip_if_zero ";
-    }
-
     switch (_kind) {
       #define x86_inst(name, lowercase, ...) \
         case Kind::name: stream << #lowercase; break;
@@ -416,6 +408,11 @@ namespace metajit {
         return &build(X86Inst::Kind::kind).set_reg(dst).set_rm(src); \
       }
     
+    #define cond_store_x86_inst(kind, name, ...) \
+      X86Inst* name(X86Inst::RM dst, Reg src, Reg enable) { \
+        return &build(X86Inst::Kind::kind).set_rm(dst).set_reg(src).set_vvvv(enable); \
+      }
+
     #define rev_binop_x86_inst(kind, name, ...) \
       X86Inst* name(X86Inst::RM dst, Reg src) { \
         return &build(X86Inst::Kind::kind).set_rm(dst).set_reg(src); \
@@ -1056,40 +1053,6 @@ namespace metajit {
       return X86Inst::Mem(vreg(ptr), 1, index, 0);
     }
 
-    X86Inst* build_load(Reg dst, Type type, X86Inst::Mem mem) {
-      switch (type) {
-        case Type::Bool:
-        case Type::Int8: return _builder.movzx8to64(dst, mem);
-        case Type::Int16: return _builder.movzx16to64(dst, mem);
-        case Type::Int32: return _builder.mov32(dst, mem);
-        case Type::Ptr:
-        case Type::Int64: return _builder.mov64(dst, mem);
-        case Type::Float32: return _builder.movss(dst, mem);
-        case Type::Float64: return _builder.movsd(dst, mem);
-        default:
-          assert(false && "Unsupported load type");
-          return nullptr;
-      }
-    }
-
-    X86Inst* build_store(X86Inst::Mem mem, Type type, Reg value) {
-      switch (type) {
-        case Type::Float32: return _builder.movss_mem(mem, value);
-        case Type::Float64: return _builder.movsd_mem(mem, value);
-        default:
-          break;
-      }
-      switch (type_size(type)) {
-        case 1: return _builder.mov8_mem(mem, value);
-        case 2: return _builder.mov16_mem(mem, value);
-        case 4: return _builder.mov32_mem(mem, value);
-        case 8: return _builder.mov64_mem(mem, value);
-        default:
-          assert(false && "Unsupported store type");
-          return nullptr;
-      }
-    }
-
     void build_store(X86Inst::Mem mem, Value* value) {
       if (value->type() == Type::Bool && value->is_named() &&
           _use_counts.at((NamedValue*) value) == 1) {
@@ -1121,7 +1084,14 @@ namespace metajit {
         }
       }
 
-      build_store(mem, value->type(), vreg(value));
+      switch (type_size(value->type())) {
+        case 1: _builder.mov8_mem(mem, vreg(value)); break;
+        case 2: _builder.mov16_mem(mem, vreg(value)); break;
+        case 4: _builder.mov32_mem(mem, vreg(value)); break;
+        case 8: _builder.mov64_mem(mem, vreg(value)); break;
+        default:
+          assert(false && "Unsupported store type");
+      }
     }
 
     void isel(Inst* inst, Block* block) {
@@ -1220,16 +1190,50 @@ namespace metajit {
             assert(false && "Unsupported float_to_int_s source type");
         }
       } else if (dynmatch(LoadInst, load, inst)) {
-        build_load(vreg(inst), load->type(), build_mem(load->arg(0), load->offset()));
+        X86Inst::Mem mem = build_mem(load->arg(0), load->offset());
+        switch (load->type()) {
+          case Type::Bool:
+          case Type::Int8: _builder.movzx8to64(vreg(inst), mem); break;
+          case Type::Int16: _builder.movzx16to64(vreg(inst), mem); break;
+          case Type::Int32: _builder.mov32(vreg(inst), mem); break;
+          case Type::Ptr:
+          case Type::Int64: _builder.mov64(vreg(inst), mem); break;
+          case Type::Float32: _builder.movss(vreg(inst), mem); break;
+          case Type::Float64: _builder.movsd(vreg(inst), mem); break;
+          default:
+            assert(false && "Unsupported load type");
+        }
       } else if (dynmatch(CondLoadInst, load, inst)) {
         X86Inst::Mem mem = build_mem(load->ptr(), load->offset());
-        build_test(load->enable());
-        build_load(vreg(inst), load->type(), mem)->set_skip_if_zero(true);
+        Reg enable = vreg(load->enable());
+        switch (load->type()) {
+          case Type::Bool:
+          case Type::Int8: _builder.cond_movzx8to64(vreg(inst), enable, mem); break;
+          case Type::Int16: _builder.cond_movzx16to64(vreg(inst), enable, mem); break;
+          case Type::Int32: _builder.cond_mov32(vreg(inst), enable, mem); break;
+          case Type::Ptr:
+          case Type::Int64: _builder.cond_mov64(vreg(inst), enable, mem); break;
+          case Type::Float32: _builder.cond_movss(vreg(inst), enable, mem); break;
+          case Type::Float64: _builder.cond_movsd(vreg(inst), enable, mem); break;
+          default:
+            assert(false && "Unsupported load type");
+        }
       } else if (dynmatch(CondStoreInst, store, inst)) {
         X86Inst::Mem mem = build_mem(store->ptr(), store->offset());
         Reg value = vreg(store->value());
-        build_test(store->enable());
-        build_store(mem, store->value()->type(), value)->set_skip_if_zero(true);
+        Reg enable = vreg(store->enable());
+        switch (store->value()->type()) {
+          case Type::Bool:
+          case Type::Int8: _builder.cond_mov8_mem(mem, value, enable); break;
+          case Type::Int16: _builder.cond_mov16_mem(mem, value, enable); break;
+          case Type::Int32: _builder.cond_mov32_mem(mem, value, enable); break;
+          case Type::Ptr:
+          case Type::Int64: _builder.cond_mov64_mem(mem, value, enable); break;
+          case Type::Float32: _builder.cond_movss_mem(mem, value, enable); break;
+          case Type::Float64: _builder.cond_movsd_mem(mem, value, enable); break;
+          default:
+            assert(false && "Unsupported store type");
+        }
       } else if (dynmatch(StoreInst, store, inst)) {
         X86Inst::Mem mem = build_mem(store->arg(0), store->offset());
         if (dynmatch(AddInst, add, store->arg(1)); add && !store->is_volatile()) {
@@ -2948,15 +2952,7 @@ namespace metajit {
       for (X86Block* block : _blocks) {
         offsets[block->name()] = buffer.size();
         for (X86Inst* inst : *block) {
-          if (inst->skip_if_zero()) {
-            size_t skip_pos = buffer.size();
-            buffer.push_back(0x74);
-            buffer.push_back(0);
-            emit(inst, buffer, labels);
-            buffer[skip_pos + 1] = buffer.size() - skip_pos - 2;
-          } else {
-            emit(inst, buffer, labels);
-          }
+          emit(inst, buffer, labels);
         }
       }
 
@@ -3115,6 +3111,26 @@ namespace metajit {
         for (size_t it = 0; it < size; it++) {
           byte((imm.value() >> (it * 8)) & 0xff);
         }
+      };
+
+      auto cond_begin = [&]() {
+        Reg saved_reg = reg;
+        X86Inst::RM saved_rm = rm;
+        reg = Reg::phys(0);
+        rm = inst->vvvv();
+        rex();
+        byte(0xf6);
+        modrm();
+        byte(1);
+        reg = saved_reg;
+        rm = saved_rm;
+        byte(0x74);
+        byte(0);
+        return buffer.size();
+      };
+
+      auto cond_end = [&](size_t skip) {
+        buffer[skip - 1] = buffer.size() - skip;
       };
 
       switch (inst->kind()) {
