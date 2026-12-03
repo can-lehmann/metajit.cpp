@@ -38,6 +38,12 @@ namespace metajit {
               }
             } else if (dynmatch(StoreInst, store, inst)) {
               groups.insert(store->aliasing());
+            } else if (dynmatch(CondLoadInst, load, inst)) {
+              if (!load->flags().has(LoadFlags::Pure)) {
+                groups.insert(load->aliasing());
+              }
+            } else if (dynmatch(CondStoreInst, store, inst)) {
+              groups.insert(store->aliasing());
             } else if (dynmatch(CallInst, call, inst); call && call->callee() == Intrinsic::write_closure) {
               groups.insert(call->aliasing());
             }
@@ -100,6 +106,11 @@ namespace metajit {
               access(store->aliasing(), prov_at(store->ptr()));
               disqualify(store->value());
             } else if (dynmatch(LoadInst, load, inst)) {
+              access(load->aliasing(), prov_at(load->ptr()));
+            } else if (dynmatch(CondStoreInst, store, inst)) {
+              access(store->aliasing(), prov_at(store->ptr()));
+              disqualify(store->value());
+            } else if (dynmatch(CondLoadInst, load, inst)) {
               access(load->aliasing(), prov_at(load->ptr()));
             } else if (dynmatch(AddPtrInst, add_ptr, inst)) {
               provenance[add_ptr] = prov_at(add_ptr->arg(0));
@@ -249,16 +260,21 @@ namespace metajit {
       for (Block* block = _section->entry(); block; block = block->next()) {
         for (Inst* inst = *block->begin(); inst;) {
           Inst* next = inst->next();
-          if (dynmatch(LoadInst, load, inst)) {
-            if (_config.has(load->aliasing())) {
-              Block* join_block = _builder.build_block_after(block);
-              Inst* last = block->terminator();
-              block->remove(next, last);
-              _builder.move_to_end(block);
+          dynmatch(LoadInst, load, inst);
+          dynmatch(CondLoadInst, cond_load, inst);
+          if ((load && _config.has(load->aliasing())) ||
+              (cond_load && _config.has(cond_load->aliasing()))) {
+            Block* join_block = _builder.build_block_after(block);
+            Inst* last = block->terminator();
+            block->remove(next, last);
+            _builder.move_to_end(block);
+            if (cond_load) {
+              build_tape_store(tape_ptr, _builder.build_freeze(cond_load), join_block);
+            } else {
               build_tape_store(tape_ptr, load, join_block);
-              join_block->add(next, last);
-              block = join_block;
             }
+            join_block->add(next, last);
+            block = join_block;
           }
           inst = next;
         }
@@ -798,6 +814,15 @@ namespace metajit {
             return _builder.build_load(aligned_ptr, load->type(), LoadFlags::None, AliasingGroup(0), 0);
           }
         } else if (dynmatch(StoreInst, store, inst)) {
+          if (_config.record->has(store->aliasing())) {
+            return nullptr;
+          }
+        } else if (dynmatch(CondLoadInst, load, inst)) {
+          if (_config.record->has(load->aliasing())) {
+            Value* aligned_ptr = RecordTape::build_tape_advance(_builder, _tape_ptr, _config.record->min_align, load->type());
+            return _builder.build_load(aligned_ptr, load->type(), LoadFlags::None, AliasingGroup(0), 0);
+          }
+        } else if (dynmatch(CondStoreInst, store, inst)) {
           if (_config.record->has(store->aliasing())) {
             return nullptr;
           }

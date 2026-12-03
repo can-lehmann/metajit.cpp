@@ -253,6 +253,11 @@ namespace metajit {
               if (!ptr.is_bottom() && load->type() == Type::Ptr) {
                 changed |= _pointers[load].meet(ptr.deref());
               }
+            } else if (dynmatch(CondLoadInst, load, inst)) {
+              Pointer ptr = at(load->ptr()).add_offset(load->offset());
+              if (!ptr.is_bottom() && load->type() == Type::Ptr) {
+                changed |= _pointers[load].meet(ptr.deref());
+              }
             } else if (dynmatch(JumpInst, jump, inst)) {
               for (Arg* arg : jump->block()->args()) {
                 changed |= _pointers[arg].meet(at(jump->arg(arg->index())));
@@ -285,6 +290,11 @@ namespace metajit {
       for (Block* block : *_section) {
         for (Inst* inst : *block) {
           if (dynmatch(StoreInst, store, inst)) {
+            Pointer ptr = at(store->ptr()).add_offset(store->offset());
+            if (!ptr.is_bottom()) {
+              ptr.layout->set_pure(false);
+            }
+          } else if (dynmatch(CondStoreInst, store, inst)) {
             Pointer ptr = at(store->ptr()).add_offset(store->offset());
             if (!ptr.is_bottom()) {
               ptr.layout->set_pure(false);
@@ -343,6 +353,16 @@ namespace metajit {
               }
             }
           } else if (dynmatch(StoreInst, store, inst)) {
+            Pointer ptr = _pointers.at(store->ptr()).add_offset(store->offset());
+            if (!ptr.is_bottom()) {
+              store->set_aliasing(group_for(ptr));
+            }
+          } else if (dynmatch(CondLoadInst, load, inst)) {
+            Pointer ptr = _pointers.at(load->ptr()).add_offset(load->offset());
+            if (!ptr.is_bottom()) {
+              load->set_aliasing(group_for(ptr));
+            }
+          } else if (dynmatch(CondStoreInst, store, inst)) {
             Pointer ptr = _pointers.at(store->ptr()).add_offset(store->offset());
             if (!ptr.is_bottom()) {
               store->set_aliasing(group_for(ptr));

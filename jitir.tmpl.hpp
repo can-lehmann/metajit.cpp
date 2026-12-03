@@ -1039,6 +1039,10 @@ namespace metajit {
       return load->flags().has(LoadFlags::Volatile);
     } else if (dynmatch(const StoreInst, store, this)) {
       return store->flags().has(StoreFlags::Volatile);
+    } else if (dynmatch(const CondLoadInst, load, this)) {
+      return load->flags().has(LoadFlags::Volatile);
+    } else if (dynmatch(const CondStoreInst, store, this)) {
+      return store->flags().has(StoreFlags::Volatile);
     }
     return false;
   }
@@ -1046,11 +1050,15 @@ namespace metajit {
   bool Inst::has_side_effect() const {
     return is_volatile() ||
            dynamic_cast<const StoreInst*>(this) ||
+           dynamic_cast<const CondLoadInst*>(this) ||
+           dynamic_cast<const CondStoreInst*>(this) ||
            dynamic_cast<const CallInst*>(this);
   }
 
   bool Inst::could_trap() const {
     if (dynmatch(const LoadInst, load, this)) {
+      return !load->flags().has(LoadFlags::InBounds);
+    } else if (dynmatch(const CondLoadInst, load, this)) {
       return !load->flags().has(LoadFlags::InBounds);
     } else if (dynamic_cast<const DivSInst*>(this) ||
                dynamic_cast<const DivUInst*>(this) ||
@@ -1066,6 +1074,7 @@ namespace metajit {
       }
       return true;
     } else if (dynamic_cast<const StoreInst*>(this) ||
+               dynamic_cast<const CondStoreInst*>(this) ||
                dynamic_cast<const CallInst*>(this)) {
       return true;
     } else {
@@ -1721,6 +1730,28 @@ namespace metajit {
       return build_store(ptr, value, flags, aliasing, offset);
     }
 
+    Value* fold_cond_load(Value* ptr, Value* enable, Type type, LoadFlags flags, AliasingGroup aliasing, uint64_t offset) {
+      if (dynmatch(Const, constant, enable)) {
+        if (constant->value()) {
+          return fold_load(ptr, type, flags, aliasing, offset);
+        }
+        return build_poison(type);
+      }
+
+      return build_cond_load(ptr, enable, type, flags, aliasing, offset);
+    }
+
+    Value* fold_cond_store(Value* ptr, Value* value, Value* enable, StoreFlags flags, AliasingGroup aliasing, uint64_t offset) {
+      if (dynmatch(Const, constant, enable)) {
+        if (constant->value()) {
+          return fold_store(ptr, value, flags, aliasing, offset);
+        }
+        return nullptr;
+      }
+
+      return build_cond_store(ptr, value, enable, flags, aliasing, offset);
+    }
+
     Value* fold_promote(Value* a) {
       if (dynamic_cast<Const*>(a) || dynamic_cast<PromoteInst*>(a)) {
         return a;
@@ -1928,6 +1959,22 @@ namespace metajit {
       } else {
         _valid_loads.erase(0);
         _memory.erase(0);
+      }
+    }
+
+    void invalidate_memory_for_unknown_write(AliasingGroup aliasing) {
+      invalidate_memory_for_write(aliasing);
+      if (aliasing > 0) {
+        _valid_loads.erase(aliasing);
+        _memory.erase(aliasing);
+      } else if (aliasing < 0) {
+        size_t index = -static_cast<int64_t>(aliasing);
+        if (index < _exact_loads.real_size()) {
+          _exact_loads[index] = nullptr;
+        }
+        if (index < _exact_memory.real_size()) {
+          _exact_memory[index] = nullptr;
+        }
       }
     }
   public:
@@ -2147,6 +2194,21 @@ namespace metajit {
       }
     }
 
+    Value* build_cond_load(Value* ptr, Value* enable, Type type, LoadFlags flags, AliasingGroup aliasing, uint64_t offset) {
+      return Builder::fold_cond_load(ptr, enable, type, flags, aliasing, offset);
+    }
+
+    Value* build_cond_store(Value* ptr, Value* value, Value* enable, StoreFlags flags, AliasingGroup aliasing, uint64_t offset) {
+      if (!_guard_success) {
+        if (flags.has(StoreFlags::Volatile)) {
+          invalidate_memory_state();
+        } else {
+          invalidate_memory_for_unknown_write(aliasing);
+        }
+      }
+      return Builder::fold_cond_store(ptr, value, enable, flags, aliasing, offset);
+    }
+
     CallInst* build_call(Value* callee,
                         size_t args,
                         Type type,
@@ -2154,19 +2216,7 @@ namespace metajit {
                         CallFlags call_flags = CallFlags::None,
                         AliasingGroup aliasing = 0) {
       if (!_guard_success) {
-        invalidate_memory_for_write(aliasing);
-        if (aliasing > 0) {
-          _valid_loads.erase(aliasing);
-          _memory.erase(aliasing);
-        } else if (aliasing < 0) {
-          size_t index = -static_cast<int64_t>(aliasing);
-          if (index < _exact_loads.real_size()) {
-            _exact_loads[index] = nullptr;
-          }
-          if (index < _exact_memory.real_size()) {
-            _exact_memory[index] = nullptr;
-          }
-        }
+        invalidate_memory_for_unknown_write(aliasing);
       }
       return Builder::build_call(callee, args, type, call_conv, call_flags, aliasing);
     }
@@ -2971,6 +3021,11 @@ namespace metajit {
             escape(store->value());
           } else if (dynmatch(LoadInst, load, inst)) {
             access(load, load->ptr(), load->aliasing());
+          } else if (dynmatch(CondStoreInst, store, inst)) {
+            access(store, store->ptr(), store->aliasing());
+            escape(store->value());
+          } else if (dynmatch(CondLoadInst, load, inst)) {
+            access(load, load->ptr(), load->aliasing());
           } else if (dynmatch(AddPtrInst, add_ptr, inst)) {
             if (prov_at(add_ptr->arg(0))) {
               _prov[add_ptr] = prov_at(add_ptr->arg(0));
@@ -3010,6 +3065,10 @@ namespace metajit {
             if (dynmatch(StoreInst, store, access)) {
               store->set_aliasing(group);
             } else if (dynmatch(LoadInst, load, access)) {
+              load->set_aliasing(group);
+            } else if (dynmatch(CondStoreInst, store, access)) {
+              store->set_aliasing(group);
+            } else if (dynmatch(CondLoadInst, load, access)) {
               load->set_aliasing(group);
             } else if (dynmatch(CallInst, call, access)) {
               call->set_aliasing(group);
@@ -3068,6 +3127,14 @@ namespace metajit {
       }
     }
 
+    void invalidate(AliasingGroup aliasing) {
+      if (aliasing > 0) {
+        _groups[aliasing].is_invalid = true;
+      } else {
+        _min_exact_group = std::min(_min_exact_group, aliasing);
+      }
+    }
+
     AliasingGroup apply(AliasingGroup aliasing, uint64_t offset) {
       assert(aliasing > 0);
       if (_groups[aliasing].is_invalid) {
@@ -3100,11 +3167,11 @@ namespace metajit {
               _min_exact_group = std::min(_min_exact_group, store->aliasing());
             }
           } else if (dynmatch(CallInst, call, inst)) {
-            if (call->aliasing() > 0) {
-              _groups[call->aliasing()].is_invalid = true;
-            } else {
-              _min_exact_group = std::min(_min_exact_group, call->aliasing());
-            }
+            invalidate(call->aliasing());
+          } else if (dynmatch(CondLoadInst, load, inst)) {
+            invalidate(load->aliasing());
+          } else if (dynmatch(CondStoreInst, store, inst)) {
+            invalidate(store->aliasing());
           }
         }
       }
@@ -3188,7 +3255,7 @@ namespace metajit {
             } else {
               forget_possibly_read_stores(load);
             }
-          } else if (dynamic_cast<CallInst*>(inst)) {
+          } else if (dynamic_cast<CallInst*>(inst) || dynamic_cast<CondLoadInst*>(inst)) {
             mark_stores_live();
           }
         }
@@ -4267,6 +4334,28 @@ namespace metajit {
         uint8_t* ptr = (uint8_t*) ptr_bits.value + store->offset();
         value_bits.store(ptr);
         _values[store] = Bits();
+      } else if (dynmatch(CondLoadInst, load, _inst)) {
+        Bits enable = at(load->enable());
+        assert(!enable.is_poison);
+        if (enable.value) {
+          Bits ptr_bits = at(load->ptr());
+          assert(!ptr_bits.is_poison);
+          uint8_t* ptr = (uint8_t*) ptr_bits.value + load->offset();
+          _values[load] = Bits::load(ptr, load->type());
+        } else {
+          _values[load] = Bits::poison(load->type());
+        }
+      } else if (dynmatch(CondStoreInst, store, _inst)) {
+        Bits enable = at(store->enable());
+        assert(!enable.is_poison);
+        if (enable.value) {
+          Bits ptr_bits = at(store->ptr());
+          Bits value_bits = at(store->value());
+          assert(!ptr_bits.is_poison);
+          uint8_t* ptr = (uint8_t*) ptr_bits.value + store->offset();
+          value_bits.store(ptr);
+        }
+        _values[store] = Bits();
       } else if (dynmatch(CallInst, call, _inst)) {
         if (dynmatch(Intrinsic, intrinsic, call->callee())) {
           if (intrinsic == Intrinsic::memset) {
@@ -5261,7 +5350,8 @@ namespace metajit {
       for (Block* block : *loop->chain()) {
         for (Inst* inst : *block) {
           if (dynmatch(StoreInst, store, inst);
-              dynamic_cast<CallInst*>(inst) || (store && store->aliasing() == 0)) {
+              dynamic_cast<CallInst*>(inst) || dynamic_cast<CondStoreInst*>(inst) ||
+              (store && store->aliasing() == 0)) {
             // Conservative: calls can touch memory backing promoted aliases.
             return;
           }
@@ -5380,7 +5470,8 @@ namespace metajit {
             } else if (store->aliasing() == 0) {
               has_unknown_memory_write = true;
             }
-          } else if (dynamic_cast<CallInst*>(inst) || is_lifetime_marker(inst)) {
+          } else if (dynamic_cast<CallInst*>(inst) || dynamic_cast<CondStoreInst*>(inst) ||
+                     is_lifetime_marker(inst)) {
             has_unknown_memory_write = true;
           }
         }
@@ -6593,8 +6684,9 @@ namespace metajit {
 
           dynmatch(StoreInst, store, inst);
           dynmatch(CallInst, call, inst);
+          dynmatch(CondStoreInst, cond_store, inst);
           if ((store && store->aliasing() == 0) || (call && call->aliasing() == 0) ||
-              is_lifetime_marker(inst)) {
+              (cond_store && cond_store->aliasing() == 0) || is_lifetime_marker(inst)) {
             invalidate_all_loads();
             last_stores.clear();
             if (store) {
@@ -6619,6 +6711,11 @@ namespace metajit {
             last_stores.erase(call->aliasing());
             invalidate_loads(0);
             invalidate_loads(call->aliasing());
+          } else if (cond_store) {
+            last_stores.erase(0);
+            last_stores.erase(cond_store->aliasing());
+            invalidate_loads(0);
+            invalidate_loads(cond_store->aliasing());
           } else if (dynmatch(LoadInst, load, inst)) {
             if (LastStores::const_iterator last_store = last_stores.find(load->aliasing());
                 last_store != last_stores.end() && !load->is_volatile()) {
@@ -7000,7 +7097,9 @@ namespace metajit {
       for (Block* block : *section) {
         bool memory_written = memory_written_per_block[block->name()];
         for (Inst* inst : *block) {
-          if (inst->has_side_effect()) {
+          if (dynamic_cast<CondLoadInst*>(inst) && !inst->is_volatile()) {
+            continue;
+          } else if (inst->has_side_effect()) {
             memory_written = true;
           } else if (dynmatch(BranchInst, branch, inst)) {
             if (memory_written && !binding_time_groups.is_static(branch->cond())) {

@@ -239,6 +239,46 @@ Type Checks:
 
 - `ptr->type() == Type::Ptr`
 
+### CondLoad
+
+Load if enable is true. Otherwise, memory is not accessed and the result is poison. A poison enable is undefined behaviour.
+
+Arguments
+
+- **ptr**: `Value*`
+- **enable**: `Value*`
+- **type**: `Type`
+- **flags**: `LoadFlags`
+- **aliasing**: `AliasingGroup`
+- **offset**: `uint64_t`
+
+Return Type: `type`
+
+Type Checks:
+
+- `ptr->type() == Type::Ptr`
+- `enable->type() == Type::Bool`
+
+### CondStore
+
+Store if enable is true. Otherwise, memory is not accessed. A poison enable is undefined behaviour.
+
+Arguments
+
+- **ptr**: `Value*`
+- **value**: `Value*`
+- **enable**: `Value*`
+- **flags**: `StoreFlags`
+- **aliasing**: `AliasingGroup`
+- **offset**: `uint64_t`
+
+Return Type: `Type::Void`
+
+Type Checks:
+
+- `ptr->type() == Type::Ptr`
+- `enable->type() == Type::Bool`
+
 ### Alloca
 
 Allocate a fixed number of bytes on the stack.

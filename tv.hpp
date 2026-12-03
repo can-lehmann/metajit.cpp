@@ -246,12 +246,12 @@ namespace metajit {
         return result.value_or(ValueState::invalid(*_context));
       }
 
-      void store(ValueState pointer, ValueState value) {
+      void store(ValueState pointer, ValueState value, z3::expr enable) {
         assert(pointer.has_provenance());
 
         for (Region& region : _regions) {
           z3::expr in_region = pointer.provenance() == _context->bv_val(region.id, _provenance_width);
-          region.store(pointer.value(), value, in_region);
+          region.store(pointer.value(), value, enable && in_region);
         } 
       }
 
@@ -391,15 +391,22 @@ namespace metajit {
         return result;
       }
 
-      void emit_store(Block* block, const ValueState& ptr_state, Value* value, uint64_t offset) {
+      void emit_store(Block* block, const ValueState& ptr_state, Value* value, uint64_t offset, z3::expr enable) {
         ValueState val_state = emit(value);
         _blocks.at(block).ub = _blocks.at(block).ub ||
-          (_blocks.at(block).active &&
+          (_blocks.at(block).active && enable &&
            (ptr_state.is_poison() || val_state.is_poison()));
         if (ptr_state.has_provenance()) {
           ValueState pointer = ptr_state.add_ptr(offset);
-          memory_state(block).store(pointer, val_state);
+          memory_state(block).store(pointer, val_state, enable);
         }
+      }
+
+      z3::expr emit_enable(Block* block, Value* enable) {
+        ValueState enable_state = emit(enable);
+        _blocks.at(block).ub = _blocks.at(block).ub ||
+          (_blocks.at(block).active && enable_state.is_poison());
+        return enable_state.value().bit2bool(0);
       }
 
       ValueState emit_inst(Inst* inst, Block* block) {
@@ -466,7 +473,22 @@ namespace metajit {
           }
           return ValueState(load->type(), _context.bv_val(0, type_width(load->type())));
         } else if (dynmatch(StoreInst, store, inst)) {
-          emit_store(block, emit(store->ptr()), store->value(), store->offset());
+          emit_store(block, emit(store->ptr()), store->value(), store->offset(), _context.bool_val(true));
+        } else if (dynmatch(CondLoadInst, load, inst)) {
+          z3::expr enable = emit_enable(block, load->enable());
+          ValueState ptr_state = emit(load->ptr());
+          _blocks.at(block).ub = _blocks.at(block).ub ||
+            (_blocks.at(block).active && enable && ptr_state.is_poison());
+          ValueState result(load->type(), _context.bv_val(0, type_width(load->type())));
+          if (ptr_state.has_provenance()) {
+            ValueState pointer = ptr_state.add_ptr(load->offset());
+            result = memory_state(block).load(pointer, load->type());
+          }
+          result.set_poison(result.is_poison() || !enable);
+          return result;
+        } else if (dynmatch(CondStoreInst, store, inst)) {
+          z3::expr enable = emit_enable(block, store->enable());
+          emit_store(block, emit(store->ptr()), store->value(), store->offset(), enable);
         } else if (dynmatch(CallInst, call, inst); call && call->callee() == Intrinsic::write_closure) {
           if (call->arg_count() > 2) {
             ValueState ptr_state = emit(call->arg(1));
@@ -474,7 +496,7 @@ namespace metajit {
             for (size_t it = 2; it < call->arg_count(); it++) {
               Value* value = call->arg(it);
               size_t offset = add_record_field(size, value->type());
-              emit_store(block, ptr_state, value, offset);
+              emit_store(block, ptr_state, value, offset, _context.bool_val(true));
             }
           }
         } else if (dynmatch(AddPtrInst, add_ptr, inst)) {

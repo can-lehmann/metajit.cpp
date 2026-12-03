@@ -385,6 +385,48 @@ void test_alloca(DiffTestSuite& suite) {
   });
 }
 
+void test_cond_load_store(DiffTestSuite& suite) {
+  #define cond_load_store_type(type) \
+    suite.diff_test("cond_load_" #type).run([](Builder& builder, TestData& data) { \
+      Value* ptr = builder.build_alloca(Type::type); \
+      Value* enable = data.input(Type::Bool); \
+      builder.build_store(ptr, data.input(Type::type), AliasingGroup(0), 0); \
+      Value* loaded = builder.build_cond_load(ptr, enable, Type::type, LoadFlags::None, AliasingGroup(0), 0); \
+      data.output(builder.build_select(enable, loaded, data.input(Type::type))); \
+    }); \
+    suite.diff_test("cond_store_" #type).run([](Builder& builder, TestData& data) { \
+      Value* ptr = builder.build_alloca(Type::type); \
+      builder.build_store(ptr, data.input(Type::type), AliasingGroup(0), 0); \
+      builder.build_cond_store(ptr, data.input(Type::type), data.input(Type::Bool), StoreFlags::None, AliasingGroup(0), 0); \
+      data.output(builder.build_load(ptr, Type::type, LoadFlags::None, AliasingGroup(0), 0)); \
+    });
+
+  cond_load_store_type(Bool)
+  cond_load_store_type(Int8)
+  cond_load_store_type(Int16)
+  cond_load_store_type(Int32)
+  cond_load_store_type(Int64)
+  cond_load_store_type(Float32)
+  cond_load_store_type(Float64)
+
+  suite.diff_test("cond_load_store_disabled_null").run([](Builder& builder, TestData& data) {
+    Value* null = builder.build_const(Type::Ptr, 0);
+    Value* enable = data.input(RandomRange(Type::Bool, 0, 0));
+    builder.build_cond_store(null, data.input(Type::Int64), enable, StoreFlags::None, AliasingGroup(0), 0);
+    Value* loaded = builder.build_cond_load(null, enable, Type::Int64, LoadFlags::None, AliasingGroup(0), 0);
+    data.output(builder.build_select(enable, loaded, data.input(Type::Int64)));
+  });
+
+  suite.diff_test("cond_store_between_load_and_store").run([](Builder& builder, TestData& data) {
+    Value* ptr = builder.build_alloca(Type::Int32);
+    builder.build_store(ptr, data.input(Type::Int32), AliasingGroup(-1), 0);
+    Value* loaded = builder.build_load(ptr, Type::Int32, LoadFlags::None, AliasingGroup(-1), 0);
+    builder.build_cond_store(ptr, data.input(Type::Int32), data.input(Type::Bool), StoreFlags::None, AliasingGroup(-1), 0);
+    builder.build_store(ptr, builder.build_add(loaded, data.input(Type::Int32)), AliasingGroup(-1), 0);
+    data.output(builder.build_load(ptr, Type::Int32, LoadFlags::None, AliasingGroup(-1), 0));
+  });
+}
+
 void test_intrinsics(DiffTestSuite& suite) {
   suite.diff_test("intrinsic_memset").aot(false).run([](Builder& builder, TestData& data) {
     Value* ptr = builder.build_alloca(8, 8);
@@ -808,6 +850,7 @@ int main(int argc, char** argv) {
   test_freeze(suite);
   test_assume_const(suite);
   test_alloca(suite);
+  test_cond_load_store(suite);
   test_intrinsics(suite);
   test_call(suite);
   test_call_fp<float>(suite, Type::Float32);
