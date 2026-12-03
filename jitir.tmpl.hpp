@@ -210,6 +210,11 @@ namespace metajit {
     return uint64_t(int64_t(value << shift) >> std::min<uint64_t>(shift + count, 63)) & type_mask(type);
   }
 
+  inline bool lt_s(Type type, uint64_t a, uint64_t b) {
+    uint64_t shift = 64 - type_width(type);
+    return int64_t(a << shift) < int64_t(b << shift);
+  }
+
   inline uint64_t bit_reverse(Type type, uint64_t value) {
     value = __builtin_bswap64(value);
     value = ((value >> 4) & 0x0f0f0f0f0f0f0f0full) | ((value & 0x0f0f0f0f0f0f0f0full) << 4);

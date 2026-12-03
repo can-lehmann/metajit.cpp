@@ -272,6 +272,8 @@ class Prover:
             elif node.name == "shr_s":
                 value = args[0].value >> args[1].value
                 valid = z3.And(valid, z3.ULT(args[1].value, args[0].value.size()))
+            elif node.name == "lt_s":
+                value = args[0].value < args[1].value
             elif node.name == "mul_high_u":
                 value = mul_high_u(args[0].value, args[1].value)
             elif node.name == "ctz":
