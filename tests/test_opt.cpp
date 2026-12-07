@@ -831,6 +831,41 @@ b0(%0: Ptr, %1: Bool, %2: Int32):
 )", true);
 }
 
+void trace_builder_cond_store_positive_group_forwarding() {
+  Context context;
+  Allocator allocator;
+  Section section(context, allocator);
+  TraceBuilder builder(&section);
+  Block* entry = builder.build_block(std::vector<Type>{Type::Ptr, Type::Bool, Type::Int32});
+  builder.move_to_end(entry);
+  Value* ptr = entry->arg(0);
+  Value* enable = entry->arg(1);
+  Value* old_value = builder.build_const(Type::Int32, 42);
+  Value* other_value = builder.build_const(Type::Int32, 7);
+
+  builder.build_store(ptr, old_value, 4, 0);
+  builder.build_store(ptr, other_value, 4, 16);
+  builder.build_cond_store(ptr, entry->arg(2), enable, StoreFlags::None, 4, 0);
+
+  Value* forwarded = builder.build_load(ptr, Type::Int32, LoadFlags::None, 4, 0);
+  dynmatch(SelectInst, select, forwarded);
+  unittest_assert(select);
+  unittest_assert(select->cond() == enable);
+  unittest_assert(select->arg(1) == entry->arg(2));
+  unittest_assert(select->arg(2) == old_value);
+
+  unittest_assert(builder.build_load(ptr, Type::Int32, LoadFlags::None, 4, 16) == other_value);
+
+  builder.build_cond_store(ptr, entry->arg(2), enable, StoreFlags::None, 4, 32);
+  Value* unknown = builder.build_load(ptr, Type::Int32, LoadFlags::None, 4, 32);
+  unittest_assert(dynamic_cast<LoadInst*>(unknown));
+
+  unittest_assert(builder.build_load(ptr, Type::Int32, LoadFlags::None, 4, 16) == other_value);
+
+  builder.build_exit();
+  unittest_assert(!section.verify(std::cout));
+}
+
 void trace_builder_cond_load_forwarding() {
   Context context;
   Allocator allocator;
@@ -5253,6 +5288,7 @@ b1:
   suite.test("trace_builder_failure_store_preserves_forwarding").run(trace_builder_failure_store_preserves_forwarding);
   suite.test("trace_builder_cond_store_select_forwarding").run(trace_builder_cond_store_select_forwarding);
   suite.test("trace_builder_cond_load_forwarding").run(trace_builder_cond_load_forwarding);
+  suite.test("trace_builder_cond_store_positive_group_forwarding").run(trace_builder_cond_store_positive_group_forwarding);
   suite.test("dead cond store elim").run(test_dead_cond_store_elim);
   suite.test("trace_builder_failure_load_bypasses_forwarding").run(trace_builder_failure_load_bypasses_forwarding);
   suite.test("trace_builder_false_guard").run(trace_builder_false_guard);

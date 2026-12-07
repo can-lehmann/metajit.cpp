@@ -1904,6 +1904,24 @@ namespace metajit {
         }
         stores.emplace_hint(next, offset, value);
       }
+
+      void forget(Value* _base, uint64_t offset, Type type) {
+        if (_base == nullptr || base != _base || Interval(offset, type).wraps()) {
+          base = nullptr;
+          stores.clear();
+          return;
+        }
+        auto next = stores.lower_bound(offset);
+        if (next != stores.begin()) {
+          auto previous = std::prev(next);
+          if (offset - previous->first < type_size(previous->second->type())) {
+            stores.erase(previous);
+          }
+        }
+        while (next != stores.end() && next->first - offset < type_size(type)) {
+          next = stores.erase(next);
+        }
+      }
     };
     
     static constexpr size_t MAX_POSITIVE_GROUP_LOADS = 32;
@@ -2272,6 +2290,29 @@ namespace metajit {
           _exact_memory[-aliasing] = nullptr;
         }
         _exact_loads[-aliasing] = nullptr;
+        return Builder::fold_cond_store(ptr, value, enable, flags, aliasing, offset);
+      }
+
+      if (aliasing > 0) {
+        GroupState& state = _memory[aliasing];
+        Value* old_value = state.load(ptr, offset, value->type());
+        if (is_always_equal(old_value, value)) {
+          return nullptr;
+        }
+        for (auto it = _valid_loads[aliasing].begin(); it != _valid_loads[aliasing].end(); ) {
+          LoadInst* load = *it;
+          if (could_alias(load, ptr, value->type(), aliasing, offset)) {
+            it = _valid_loads[aliasing].erase(it);
+          } else {
+            it++;
+          }
+        }
+        invalidate_memory_for_write(aliasing);
+        if (old_value) {
+          state.store(ptr, offset, fold_select(enable, value, old_value));
+        } else {
+          state.forget(ptr, offset, value->type());
+        }
         return Builder::fold_cond_store(ptr, value, enable, flags, aliasing, offset);
       }
 
@@ -5129,19 +5170,59 @@ namespace metajit {
       }
       for (size_t index = 0; index < chain->size(); index++) {
         Block* block = chain->at(index);
-        for (Inst* inst : *block) {
+        for (auto inst_it = block->begin(); inst_it != block->end(); ) {
+          Inst* inst = *inst_it;
           _substitute_args(inst);
           if (_use_counts.is_dead(inst)) {
+            inst_it++;
             continue;
           }
           if (!_refresh_arguments(inst)) {
             return;
           }
           _builder.move_before(block, inst);
+
+          if (dynmatch(CondStoreInst, cond_store, inst)) {
+            if (dynmatch(Const, enable_const, cond_store->enable())) {
+              Inst* previous = inst->prev();
+              if (enable_const->value()) {
+                _builder.build_store(cond_store->ptr(), cond_store->value(), cond_store->flags(), cond_store->aliasing(), cond_store->offset());
+              }
+              for (Inst* added = inst->prev(); added != previous; added = added->prev()) {
+                for (Value* arg : added->args()) {
+                  _use_counts.invalidate(arg);
+                }
+              }
+              inst_it = inst_it.erase();
+              continue;
+            }
+          }
+
+          if (dynmatch(CondLoadInst, cond_load, inst)) {
+            if (dynmatch(Const, enable_const, cond_load->enable())) {
+              Inst* previous = inst->prev();
+              Value* replacement;
+              if (enable_const->value()) {
+                replacement = _builder.build_load(cond_load->ptr(), cond_load->type(), cond_load->flags(), cond_load->aliasing(), cond_load->offset());
+              } else {
+                replacement = _builder.build_poison(cond_load->type());
+              }
+              _add_subst(cond_load, replacement);
+              for (Inst* added = inst->prev(); added != previous; added = added->prev()) {
+                for (Value* arg : added->args()) {
+                  _use_counts.invalidate(arg);
+                }
+              }
+              inst_it = inst_it.erase();
+              continue;
+            }
+          }
+
           if (inst->has_side_effect() ||
               inst->is_terminator() ||
               inst->type() == Type::Void ||
               inst->type() == Type::Ptr) {
+            inst_it++;
             continue;
           }
           Bits bits = Bits::eval(inst, _values);
@@ -5164,6 +5245,7 @@ namespace metajit {
               _use_counts.invalidate(arg);
             }
           }
+          inst_it++;
         }
         if (index + 1 == chain->size()) {
           break;
