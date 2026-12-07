@@ -2195,17 +2195,87 @@ namespace metajit {
     }
 
     Value* build_cond_load(Value* ptr, Value* enable, Type type, LoadFlags flags, AliasingGroup aliasing, uint64_t offset) {
+      if (_guard_success || flags.has(LoadFlags::Volatile)) {
+        return Builder::fold_cond_load(ptr, enable, type, flags, aliasing, offset);
+      }
+
+      if (dynmatch(Const, enable_const, enable)) {
+        if (enable_const->value()) {
+          return build_load(ptr, type, flags, aliasing, offset);
+        }
+        return build_poison(type);
+      }
+
+      if (dynmatch(AddPtrInst, add_ptr, ptr)) {
+        if (dynmatch(Const, const_offset, add_ptr->offset())) {
+          ptr = add_ptr->ptr();
+          offset += const_offset->value();
+        }
+      }
+
+      if (aliasing < 0) {
+        if (Value* value = _exact_memory[-aliasing]) {
+          if (value->type() == type) {
+            return value;
+          }
+        }
+        if (LoadInst* load = _exact_loads[-aliasing]) {
+          if (load->type() == type) {
+            return load;
+          }
+        }
+      } else {
+        if (Value* value = _memory[aliasing].load(ptr, offset, type)) {
+          return value;
+        }
+      }
+
       return Builder::fold_cond_load(ptr, enable, type, flags, aliasing, offset);
     }
 
     Value* build_cond_store(Value* ptr, Value* value, Value* enable, StoreFlags flags, AliasingGroup aliasing, uint64_t offset) {
-      if (!_guard_success) {
-        if (flags.has(StoreFlags::Volatile)) {
-          invalidate_memory_state();
-        } else {
-          invalidate_memory_for_unknown_write(aliasing);
+      if (_guard_success) {
+        return Builder::fold_cond_store(ptr, value, enable, flags, aliasing, offset);
+      }
+
+      if (dynmatch(Const, enable_const, enable)) {
+        if (enable_const->value()) {
+          return build_store(ptr, value, flags, aliasing, offset);
+        }
+        return nullptr;
+      }
+
+      if (flags.has(StoreFlags::Volatile)) {
+        invalidate_memory_state();
+        return Builder::fold_cond_store(ptr, value, enable, flags, aliasing, offset);
+      }
+
+      if (dynmatch(AddPtrInst, add_ptr, ptr)) {
+        if (dynmatch(Const, const_offset, add_ptr->offset())) {
+          ptr = add_ptr->ptr();
+          offset += const_offset->value();
         }
       }
+
+      if (aliasing < 0) {
+        Value* old_value = _exact_memory[-aliasing];
+        if (!old_value) {
+          old_value = _exact_loads[-aliasing];
+        }
+        if (is_always_equal(old_value, value)) {
+          return nullptr;
+        }
+        invalidate_memory_for_write(aliasing);
+        if (old_value && old_value->type() == value->type()) {
+          _exact_memory[-aliasing] = fold_select(enable, value, old_value);
+        } else {
+          _exact_memory[-aliasing] = nullptr;
+        }
+        _exact_loads[-aliasing] = nullptr;
+        return Builder::fold_cond_store(ptr, value, enable, flags, aliasing, offset);
+      }
+
+      invalidate_memory_for_unknown_write(aliasing);
       return Builder::fold_cond_store(ptr, value, enable, flags, aliasing, offset);
     }
 
@@ -3196,6 +3266,25 @@ namespace metajit {
     NameMap<bool> _unused;
     ExpandingVector<StoreInst*> _last_store;
     std::unordered_map<AliasingGroup, std::vector<StoreInst*>> _overwrite_candidates;
+    std::unordered_map<AliasingGroup, std::vector<CondStoreInst*>> _cond_candidates;
+
+    void release_cond_candidates(AliasingGroup aliasing) {
+      auto it = _cond_candidates.find(aliasing);
+      if (it == _cond_candidates.end()) return;
+      for (CondStoreInst* store : it->second) {
+        _unused[store] = false;
+      }
+      _cond_candidates.erase(it);
+    }
+
+    void release_all_cond_candidates() {
+      for (auto& [aliasing, stores] : _cond_candidates) {
+        for (CondStoreInst* store : stores) {
+          _unused[store] = false;
+        }
+      }
+      _cond_candidates.clear();
+    }
 
     static bool same_store_location(StoreInst* a, StoreInst* b) {
       return a->ptr() == b->ptr() &&
@@ -3226,6 +3315,7 @@ namespace metajit {
 
     void mark_stores_live() {
       _overwrite_candidates.clear();
+      release_all_cond_candidates();
       for (StoreInst*& store : _last_store) {
         if (store) {
           _unused[store] = false;
@@ -3241,8 +3331,14 @@ namespace metajit {
             if (store->aliasing() < 0) {
               _last_store[-store->aliasing()] = store;
               _unused[store] = true;
+              _cond_candidates.erase(store->aliasing());
             } else if (store->aliasing() > 0) {
               record_overwrite(store);
+            }
+          } else if (dynmatch(CondStoreInst, cond_store, inst)) {
+            if (cond_store->aliasing() < 0 && !cond_store->is_volatile()) {
+              _unused[cond_store] = true;
+              _cond_candidates[cond_store->aliasing()].push_back(cond_store);
             }
           } else if (dynmatch(LoadInst, load, inst)) {
             if (load->aliasing() < 0) {
@@ -3250,6 +3346,7 @@ namespace metajit {
               if (store) {
                 _unused[store] = false;
               }
+              release_cond_candidates(load->aliasing());
             } else if (load->aliasing() == 0) {
               mark_stores_live();
             } else {
@@ -4903,6 +5000,26 @@ namespace metajit {
 
           if (Value* replacement = _builder.try_simplify(inst, known_bits.view(), use_counts)) {
             return replacement;
+          }
+
+          if (dynmatch(CondLoadInst, cond_load, inst)) {
+            KnownBits::Bits enable = known_bits.at(cond_load->enable());
+            if (enable.is_const()) {
+              if (enable.value) {
+                return _builder.build_load(cond_load->ptr(), cond_load->type(), cond_load->flags(), cond_load->aliasing(), cond_load->offset());
+              }
+              return _builder.build_poison(cond_load->type());
+            }
+          }
+
+          if (dynmatch(CondStoreInst, cond_store, inst)) {
+            KnownBits::Bits enable = known_bits.at(cond_store->enable());
+            if (enable.is_const()) {
+              if (enable.value) {
+                return _builder.build_store(cond_store->ptr(), cond_store->value(), cond_store->flags(), cond_store->aliasing(), cond_store->offset());
+              }
+              return cond_store->ptr();
+            }
           }
 
           if (!is_int_or_bool(inst->type())) {
