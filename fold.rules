@@ -71,6 +71,10 @@ sub_constant_select: Sub(C1, Select(c, C2, C3))
     Cfalse = C1 - C3
     => Select(c, Ctrue, Cfalse)
 
+sub_constant_sub: Sub(C1, Sub(C2, x))
+    C = C1 - C2
+    => Add(x, C)
+
 
 # Mul
 
