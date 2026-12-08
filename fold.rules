@@ -75,6 +75,10 @@ sub_constant_sub: Sub(C1, Sub(C2, x))
     C = C1 - C2
     => Add(x, C)
 
+sub_constant_add: Sub(C1, Add(x, C2))
+    C = C1 - C2
+    => Sub(C, x)
+
 
 # Mul
 
