@@ -16,10 +16,11 @@
 
 #include <cassert>
 #include <cstring>
-#include <system_error>
 #include <vector>
 
 #include <sys/mman.h>
+
+#include "jitir.hpp"
 
 namespace metajit {
   class CodeHeap {
@@ -43,22 +44,20 @@ namespace metajit {
 
     void* alloc(const void* bytes, size_t size) {
       assert(size > 0);
+      _regions.emplace_back();
       void* ptr = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
       if (ptr == MAP_FAILED) {
-        throw std::system_error(errno, std::generic_category(), "mmap");
+        _regions.pop_back();
+        throw_error(std::runtime_error, "mmap: " << std::strerror(errno));
       }
       memcpy(ptr, bytes, size);
       if (mprotect(ptr, size, PROT_READ | PROT_EXEC) == -1) {
         int error = errno;
         munmap(ptr, size);
-        throw std::system_error(error, std::generic_category(), "mprotect");
+        _regions.pop_back();
+        throw_error(std::runtime_error, "mprotect: " << std::strerror(error));
       }
-      try {
-        _regions.push_back({ptr, size});
-      } catch (...) {
-        munmap(ptr, size);
-        throw;
-      }
+      _regions.back() = {ptr, size};
       return ptr;
     }
   };

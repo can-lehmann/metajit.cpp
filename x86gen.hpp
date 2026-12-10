@@ -1863,7 +1863,7 @@ namespace metajit {
       } else {
         inst->write(std::cerr);
         std::cerr << std::endl;
-        throw std::runtime_error("Unsupported instruction");
+        throw_error(std::runtime_error, "Unsupported instruction");
       }
     }
 
