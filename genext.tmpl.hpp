@@ -921,6 +921,7 @@ namespace metajit {
       } else {
         if (inst->has_side_effect() ||
             inst->is_terminator() ||
+            dynamic_cast<CondLoadInst*>(inst) ||
             dynamic_cast<CommentInst*>(inst) ||
             dynamic_cast<MetadataInst*>(inst)) {
           return _builder.build_const(Type::Bool, 0);
@@ -1265,7 +1266,8 @@ namespace metajit {
           }
         }
         bool ordered_emit = inst->has_side_effect() || inst->could_trap() ||
-                            dynamic_cast<LoadInst*>(inst) || is_lifetime_marker(inst);
+                            dynamic_cast<LoadInst*>(inst) || dynamic_cast<CondLoadInst*>(inst) ||
+                            is_lifetime_marker(inst);
         if (ordered_emit) {
           emit_deps.push_back(last_emit_group);
         }
