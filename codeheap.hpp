@@ -44,20 +44,17 @@ namespace metajit {
 
     void* alloc(const void* bytes, size_t size) {
       assert(size > 0);
-      _regions.emplace_back();
       void* ptr = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
       if (ptr == MAP_FAILED) {
-        _regions.pop_back();
         throw_error(std::runtime_error, "mmap: " << std::strerror(errno));
       }
       memcpy(ptr, bytes, size);
       if (mprotect(ptr, size, PROT_READ | PROT_EXEC) == -1) {
         int error = errno;
         munmap(ptr, size);
-        _regions.pop_back();
         throw_error(std::runtime_error, "mprotect: " << std::strerror(error));
       }
-      _regions.back() = {ptr, size};
+      _regions.push_back({ptr, size});
       return ptr;
     }
   };
