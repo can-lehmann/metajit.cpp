@@ -1060,7 +1060,6 @@ namespace metajit {
   bool Inst::has_side_effect() const {
     return is_volatile() ||
            dynamic_cast<const StoreInst*>(this) ||
-           dynamic_cast<const CondLoadInst*>(this) ||
            dynamic_cast<const CondStoreInst*>(this) ||
            dynamic_cast<const CallInst*>(this);
   }
@@ -4732,7 +4731,8 @@ namespace metajit {
             }
           } else {
             if (inst->has_side_effect() || inst->is_terminator() ||
-                dynamic_cast<LoadInst*>(inst) || dynamic_cast<AllocaInst*>(inst) ||
+                dynamic_cast<LoadInst*>(inst) || dynamic_cast<CondLoadInst*>(inst) ||
+                dynamic_cast<AllocaInst*>(inst) ||
                 dynamic_cast<MetadataInst*>(inst) || _values[inst].used != 0) {
               use_all_args(inst);
             } else {
@@ -4949,6 +4949,7 @@ namespace metajit {
           if (is_int_or_bool(inst->type()) &&
               !inst->has_side_effect() && !inst->is_terminator() &&
               !dynamic_cast<LoadInst*>(inst) &&
+              !dynamic_cast<CondLoadInst*>(inst) &&
               used_bits.at(inst).used == 0) {
             return _builder.build_const(inst->type(), 0);
           }
@@ -5512,6 +5513,7 @@ namespace metajit {
               inst->could_trap() ||
               inst->is_terminator() ||
               dynamic_cast<StoreInst*>(inst) ||
+              dynamic_cast<CondLoadInst*>(inst) ||
               dynamic_cast<CommentInst*>(inst) ||
               dynamic_cast<MetadataInst*>(inst)) {
             inst_it++;
@@ -5962,7 +5964,8 @@ namespace metajit {
               } else {
                 _groups[inst] = inst->name() + 1;
               }
-            } else if (inst->has_side_effect() || inst->is_terminator()) {
+            } else if (inst->has_side_effect() || inst->is_terminator() ||
+                       dynamic_cast<CondLoadInst*>(inst)) {
               _groups[inst] = inst->name() + 1;
             } else {
               size_t group = ALWAYS;
@@ -6421,6 +6424,7 @@ namespace metajit {
     static bool can_sink(Inst* inst) {
       return !inst->has_side_effect() && !inst->is_terminator() &&
              !dynamic_cast<LoadInst*>(inst) &&
+             !dynamic_cast<CondLoadInst*>(inst) &&
              !dynamic_cast<AllocaInst*>(inst) &&
              !dynamic_cast<FreezeInst*>(inst) &&
              !dynamic_cast<PromoteInst*>(inst) &&
@@ -6756,6 +6760,7 @@ namespace metajit {
 
           if (inst->has_side_effect() ||
               inst->is_terminator() ||
+              dynamic_cast<CondLoadInst*>(inst) ||
               dynamic_cast<CommentInst*>(inst) ||
               dynamic_cast<MetadataInst*>(inst) ||
               dynamic_cast<AllocaInst*>(inst)) {
@@ -7121,9 +7126,7 @@ namespace metajit {
       for (Block* block : *section) {
         bool memory_written = memory_written_per_block[block->name()];
         for (Inst* inst : *block) {
-          if (dynamic_cast<CondLoadInst*>(inst) && !inst->is_volatile()) {
-            continue;
-          } else if (inst->has_side_effect()) {
+          if (inst->has_side_effect()) {
             memory_written = true;
           } else if (dynmatch(BranchInst, branch, inst)) {
             if (memory_written && !binding_time_groups.is_static(branch->cond())) {
