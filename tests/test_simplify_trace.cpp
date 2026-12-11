@@ -94,6 +94,31 @@ b2:
 )", false);
 }
 
+void test_fold_disabled_cond_load_to_poison() {
+  check_trace_simplify(R"(section {
+b0(%0: Ptr, %1: Bool):
+  Branch %1, true_block=b1, false_block=b2
+b1:
+  %3 = Xor %1, 1:Bool
+  %4 = CondLoad %0, %3, type=Int32, flags={}, aliasing=0, offset=8
+  Store %0, %4, flags={}, aliasing=0, offset=0
+  Exit
+b2:
+  Exit
+}
+)", {0, 1}, R"(section {
+b0(%0: Ptr, %1: Bool):
+  Branch %1, true_block=b1, false_block=b2
+b1:
+  %3 = Xor 1:Bool, 1:Bool
+  Store %0, poison:Int32, flags={}, aliasing=0, offset=0
+  Exit
+b2:
+  Exit
+}
+)", false);
+}
+
 void test_forward_refresh_after_guard() {
   Context context;
   Allocator allocator;
@@ -710,6 +735,7 @@ int main(int argc, char** argv) {
   metajit::LLVMCodeGen::initilize_llvm_jit();
 
   suite.test("fold cond memory on chain facts").run(test_fold_cond_memory_on_chain_facts);
+  suite.test("fold disabled cond load to poison").run(test_fold_disabled_cond_load_to_poison);
   suite.test("generated rewrite guard facts").run(test_generated_rewrite_guard_facts);
   suite.test("known bits rule guard facts").run(test_known_bits_rule_guard_facts);
   suite.test("single use rules across blocks").run(test_single_use_rules_across_blocks);
