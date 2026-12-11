@@ -967,6 +967,14 @@ void trace_builder_cond_load_reuses_exact_load() {
   unittest_assert(dynamic_cast<LoadInst*>(loaded));
   unittest_assert(builder.build_cond_load(ptr, enable, Type::Int32, LoadFlags::None, -1, 0) == loaded);
 
+  builder.init_store(ptr, builder.build_const(Type::Int64, 3), -1, 0);
+  unittest_assert(builder.build_cond_load(ptr, enable, Type::Int32, LoadFlags::None, -1, 0) == loaded);
+
+  Value* unknown = builder.build_cond_load(ptr, enable, Type::Int32, LoadFlags::None, -2, 0);
+  unittest_assert(dynamic_cast<CondLoadInst*>(unknown));
+
+  unittest_assert(builder.build_cond_store(ptr, loaded, enable, StoreFlags::None, -3, 0));
+
   builder.build_exit();
   unittest_assert(!section.verify(std::cout));
 }
