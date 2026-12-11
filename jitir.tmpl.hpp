@@ -31,10 +31,25 @@
 #include <fstream>
 #include <algorithm>
 #include <chrono>
+#include <charconv>
+#include <stdexcept>
 
 #include "../lwir.cpp/lwir_utils.hpp"
 
 #define dynmatch(Type, name, value) Type* name = dynamic_cast<Type*>(value)
+
+#ifdef __cpp_exceptions
+#define throw_error(Error, message, ...) { \
+  std::ostringstream message_stream; \
+  message_stream << message; \
+  throw Error(message_stream.str(), ##__VA_ARGS__); \
+}
+#else
+#define throw_error(Error, message, ...) { \
+  std::cerr << message << std::endl; \
+  std::abort(); \
+}
+#endif
 
 using float32_t = float;
 using float64_t = double;
@@ -2582,7 +2597,7 @@ namespace metajit {
     }
 
     [[noreturn]] void error(const std::string& message) {
-      throw std::runtime_error("Error reading section: " + message + " at line " + std::to_string(lineno) + ", column " + std::to_string(columno));
+      throw_error(std::runtime_error, "Error reading section: " << message << " at line " << lineno << ", column " << columno);
     }
 
     Type read_type() {
@@ -2641,25 +2656,24 @@ namespace metajit {
         int_str += get_char();
       }
       int_str += get_word();
-      try {
-        size_t end;
-        int64_t value = std::stoll(int_str, &end);
-        if (end == int_str.size() && value >= INT32_MIN && value <= INT32_MAX) {
-          return static_cast<int32_t>(value);
-        }
-      } catch (const std::exception& e) {
+      int32_t value;
+      const char* end = int_str.data() + int_str.size();
+      std::from_chars_result result = std::from_chars(int_str.data(), end, value);
+      if (result.ec == std::errc() && result.ptr == end) {
+        return value;
       }
       error("Invalid integer literal '" + int_str + "'");
     }
 
     uint64_t read_uint64() {
       std::string int_str = get_word();
-      try {
-        return std::stoull(int_str);
-      } catch (const std::exception& e) {
+      uint64_t value;
+      const char* end = int_str.data() + int_str.size();
+      std::from_chars_result result = std::from_chars(int_str.data(), end, value);
+      if (result.ec != std::errc() || result.ptr != end) {
         error("Invalid integer literal '" + int_str + "'");
-        return 0;
       }
+      return value;
     }
 
     Block* read_block_argument() {
@@ -6199,7 +6213,7 @@ namespace metajit {
     void save_dot(const std::string& path) {
       std::ofstream file(path);
       if (!file) {
-        throw std::runtime_error("Failed to open file for writing: " + path);
+        throw_error(std::runtime_error, "Failed to open file for writing: " << path);
       }
       write_dot(file);
     }
@@ -6890,9 +6904,7 @@ namespace metajit {
       }
 
       if (_section->ordering() < target_ordering) {
-        std::ostringstream stream;
-        stream << "requested " << target_ordering << " order but section is only " << _section->ordering();
-        throw std::runtime_error(stream.str());
+        throw_error(std::runtime_error, "requested " << target_ordering << " order but section is only " << _section->ordering());
       }
     }
   };
@@ -7134,7 +7146,7 @@ namespace metajit {
               stream << "Branch condition ";
               branch->cond()->write_arg(stream);
               stream << " may produce a guard after memory write";
-              throw SimpleReentryViolation(stream.str());
+              throw_error(SimpleReentryViolation, stream.str());
             }
           } else if (dynmatch(PromoteInst, promote, inst)) {
             if (memory_written && !binding_time_groups.is_static(promote->arg(0))) {
@@ -7142,7 +7154,7 @@ namespace metajit {
               stream << "Promote instruction ";
               promote->arg(0)->write_arg(stream);
               stream << " may produce a guard after memory write";
-              throw SimpleReentryViolation(stream.str());
+              throw_error(SimpleReentryViolation, stream.str());
             }
           }
         }
