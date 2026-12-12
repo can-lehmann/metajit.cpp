@@ -6235,7 +6235,7 @@ namespace metajit {
     }
 
     size_t at(Value* value) const {
-      if (dynamic_cast<Const*>(value) || dynamic_cast<Intrinsic*>(value)) {
+      if (dynamic_cast<Const*>(value) || dynamic_cast<Intrinsic*>(value) || dynamic_cast<Poison*>(value)) {
         return ALWAYS;
       } else if (value->is_named()) {
         return _groups.at((NamedValue*) value);
