@@ -3068,7 +3068,8 @@ namespace metajit {
     }
   };
 
-  inline bool could_alias(LoadInst* load, StoreInst* store) {
+  template <class LoadT>
+  inline bool could_alias(LoadT* load, StoreInst* store) {
     if (load->aliasing() == 0 || store->aliasing() == 0) {
       return true;
     }
@@ -3382,7 +3383,8 @@ namespace metajit {
       candidates.push_back(store);
     }
 
-    void forget_possibly_read_stores(LoadInst* load) {
+    template <class LoadT>
+    void forget_possibly_read_stores(LoadT* load) {
       if (_overwrite_candidates.find(load->aliasing()) == _overwrite_candidates.end()) return;
       auto& candidates = _overwrite_candidates.at(load->aliasing());
       auto removed = std::remove_if(candidates.begin(), candidates.end(), [load](StoreInst* store) {
@@ -3430,7 +3432,19 @@ namespace metajit {
             } else {
               forget_possibly_read_stores(load);
             }
-          } else if (dynamic_cast<CallInst*>(inst) || dynamic_cast<CondLoadInst*>(inst)) {
+          } else if (dynmatch(CondLoadInst, cond_load, inst)) {
+            if (cond_load->aliasing() < 0) {
+              StoreInst* store = _last_store[-cond_load->aliasing()];
+              if (store) {
+                _unused[store] = false;
+              }
+              release_cond_candidates(cond_load->aliasing());
+            } else if (cond_load->aliasing() == 0) {
+              mark_stores_live();
+            } else {
+              forget_possibly_read_stores(cond_load);
+            }
+          } else if (dynamic_cast<CallInst*>(inst)) {
             mark_stores_live();
           }
         }
