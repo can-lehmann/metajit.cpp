@@ -145,5 +145,92 @@ int main(int argc, char** argv) {
     }
   });
 
+  unittest::Test("osr_entry").suite(suite).run([]() {
+    Context context;
+    Allocator allocator;
+    Section section(context, allocator);
+    Builder b(&section);
+    Block* entry = b.build_block({Type::Ptr});
+    Block* then_block = b.build_block({});
+    Block* else_block = b.build_block({});
+    Block* merge = b.build_block({});
+
+    b.move_to_end(entry);
+    Value* state = b.entry_arg(0);
+    Value* cond = b.build_load(state, Type::Bool, LoadFlags::None, AliasingGroup(1), 0);
+    Value* x = b.build_load(state, Type::Int32, LoadFlags::None, AliasingGroup(2), 4);
+    Value* y = b.build_add(x, b.build_const(Type::Int32, 1000));
+    Value* z = b.build_xor(x, b.build_const(Type::Int32, 7));
+    BranchInst* guard = b.build_branch(cond, then_block, else_block);
+
+    b.move_to_end(then_block);
+    b.build_store(state, b.build_add(y, z), AliasingGroup(3), 8);
+    b.build_jump(merge);
+
+    b.move_to_end(else_block);
+    b.build_store(state, b.build_sub(y, z), AliasingGroup(3), 8);
+    b.build_jump(merge);
+
+    b.move_to_end(merge);
+    b.build_exit();
+
+    section.set_ordering(BlockOrdering::Topological);
+    section.autoname();
+    unittest_assert(!section.verify(std::cerr));
+
+    std::set<Inst*> reentry_points;
+    reentry_points.insert(guard);
+    ReentryClosures exits(&section, reentry_points);
+
+    Context cloned_context;
+    Allocator cloned_allocator;
+    Section cloned(cloned_context, cloned_allocator);
+    ReentryClosures cloned_exits = clone_with_savepoints(&section, exits, &cloned);
+    unittest_assert(!cloned.verify(std::cerr));
+
+    SymbolMap symbols;
+    CodeHeap heap;
+    X86CodeGen codegen(&cloned, {Reg::phys(12)}, X86CodeGen::Mode::JIT, symbols);
+    const uint8_t* code = (const uint8_t*) codegen.deploy(heap);
+
+    OsrResume resume(&cloned, cloned_exits, codegen, code);
+
+    uint32_t id = 0;
+    const OsrResume::Plan* plan = nullptr;
+    for (uint32_t it = 0; it < resume.plans().size(); it++) {
+      if (resume.plans()[it].valid) {
+        unittest_assert(plan == nullptr);
+        id = it;
+        plan = &resume.plans()[it];
+      }
+    }
+    unittest_assert(plan != nullptr);
+    unittest_assert(!plan->recipe.empty());
+
+    for (uint32_t cond_value : {1u, 0u}) {
+      alignas(8) uint32_t mem[3] = {cond_value, 5, 0};
+      alignas(8) uint8_t buffer[64] = {};
+      std::memcpy(buffer, &id, sizeof(id));
+      for (const ReentryClosures::Capture& capture : plan->captures) {
+        uint64_t raw;
+        if (dynamic_cast<Arg*>(capture.value)) {
+          raw = (uint64_t) (uintptr_t) mem;
+        } else if (dynmatch(LoadInst, load, capture.value)) {
+          raw = load->offset() == 0 ? cond_value : 5;
+        } else if (dynamic_cast<AddInst*>(capture.value)) {
+          raw = 1005;
+        } else if (dynamic_cast<XorInst*>(capture.value)) {
+          raw = 5 ^ 7;
+        } else {
+          unittest_assert(false);
+          raw = 0;
+        }
+        Interpreter::Bits(capture.value->type(), false, raw).store(buffer + capture.offset);
+      }
+      OsrResume::entry(buffer);
+      unittest_assert(mem[2] == (cond_value ? 1005u + 2u : 1005u - 2u));
+    }
+  });
+
   return suite.finish();
 }

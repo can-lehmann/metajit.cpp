@@ -4546,6 +4546,19 @@ namespace metajit {
       return Event::None;
     }
 
+    void set(NamedValue* value, Bits bits) {
+      _values[value] = bits;
+    }
+
+    Bits get(NamedValue* value) {
+      return _values[value];
+    }
+
+    void execute(Inst* inst) {
+      _inst = inst;
+      step();
+    }
+
     Event run() {
       return run_until(Event::Exit);
     }
