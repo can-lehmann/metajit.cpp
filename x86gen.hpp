@@ -361,6 +361,11 @@ namespace metajit {
     Reg ret;
   };
 
+  struct X86SavepointData {
+    size_t index = 0;
+    lwir::Span<Reg> args;
+  };
+
   class X86InstBuilder {
   private:
     Allocator& _allocator;
@@ -457,6 +462,10 @@ namespace metajit {
       std::copy(text.c_str(), text.c_str() + text.size(), data);
       data[text.size()] = '\0';
       return &build(X86Inst::Kind::Comment).set_data(data);
+    }
+
+    X86Inst* savepoint_marker(X86SavepointData* data) {
+      return &build(X86Inst::Kind::Savepoint).set_data(data);
     }
 
     lwir::Span<Reg> alloc_regs(size_t count) {
@@ -642,6 +651,14 @@ namespace metajit {
       Reg current_reg;
       size_t stack_offset = ~size_t(0);
     };
+  public:
+    struct SavepointRecord {
+      SavepointInst* inst = nullptr;
+      std::vector<size_t> arg_offsets;
+      size_t code_offset = 0;
+    };
+  private:
+    std::vector<SavepointRecord> _savepoints;
 
     Section* _section;
     Allocator& _allocator;
@@ -1105,7 +1122,16 @@ namespace metajit {
     }
 
     void isel(Inst* inst, Block* block) {
-      if (dynmatch(FreezeInst, freeze, inst)) {
+      if (dynmatch(SavepointInst, savepoint, inst)) {
+        X86SavepointData* data = new (_allocator.alloc<X86SavepointData>()) X86SavepointData();
+        data->index = _savepoints.size();
+        data->args = _builder.alloc_regs(savepoint->arg_count());
+        for (size_t it = 0; it < savepoint->arg_count(); it++) {
+          data->args[it] = vreg(savepoint->arg(it));
+        }
+        _savepoints.push_back(SavepointRecord{savepoint, {}, 0});
+        _builder.savepoint_marker(data);
+      } else if (dynmatch(FreezeInst, freeze, inst)) {
         move(vreg(inst), vreg(freeze->arg(0)));
         if (freeze->type() == Type::Bool) {
           _builder.and32_imm(vreg(inst), uint64_t(1));
@@ -2291,6 +2317,12 @@ namespace metajit {
             if (data->ret.is_virtual()) {
               _vreg_info[data->ret.id()].interval.incl(inst->name());
             }
+          } else if (inst->kind() == X86Inst::Kind::Savepoint) {
+            X86SavepointData* data = (X86SavepointData*) inst->data();
+            for (Reg arg : data->args) {
+              assert(arg.is_virtual());
+              _vreg_info[arg.id()].interval.incl(inst->name());
+            }
           }
         }
       }
@@ -2340,6 +2372,17 @@ namespace metajit {
             src_info.current_reg = Reg();
 
             it = it.erase();
+            continue;
+          } else if (inst->kind() == X86Inst::Kind::Savepoint) {
+            X86SavepointData* data = (X86SavepointData*) inst->data();
+            spill_all(reg_file);
+            SavepointRecord& record = _savepoints[data->index];
+            for (Reg arg : data->args) {
+              VRegInfo& info = _vreg_info[arg.id()];
+              assert(info.stack_offset != ~size_t(0));
+              record.arg_offsets.push_back(info.stack_offset);
+            }
+            it++;
             continue;
           } else if (inst->kind() == X86Inst::Kind::Call || inst->kind() == X86Inst::Kind::TailJump) {
             X86CallData* data = (X86CallData*) inst->data();
@@ -2909,6 +2952,7 @@ namespace metajit {
       if (_mode == Mode::JIT) {
         with_timer(regalloc, regalloc());
       } else {
+        assert(_savepoints.empty());
         with_timer(regalloc, graph_coloring_regalloc());
       }
 
@@ -2967,6 +3011,9 @@ namespace metajit {
       for (X86Block* block : _blocks) {
         offsets[block->name()] = buffer.size();
         for (X86Inst* inst : *block) {
+          if (inst->kind() == X86Inst::Kind::Savepoint) {
+            _savepoints[((X86SavepointData*) inst->data())->index].code_offset = buffer.size();
+          }
           emit(inst, buffer, labels);
         }
       }
@@ -3179,6 +3226,10 @@ namespace metajit {
       emit(bytes);
       return heap.alloc(bytes.data(), bytes.size());
     }
+
+    const std::vector<SavepointRecord>& savepoints() const { return _savepoints; }
+
+    size_t frame_size() const { return _stack_offset_alloc.frame_size(); }
 
     size_t inst_count() const {
       size_t count = 0;
