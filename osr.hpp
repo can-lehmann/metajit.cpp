@@ -83,8 +83,7 @@ namespace metajit {
     Interpreter _interp;
     std::vector<uint8_t> _image;
     OsrTransfer _transfer;
-    OsrReentryFn _fallback = nullptr;
-    std::atomic<uint64_t> _resumes{0}, _fallbacks{0};
+    std::atomic<uint64_t> _resumes{0};
 
     inline static OsrResume* _instance = nullptr;
 
@@ -170,14 +169,10 @@ namespace metajit {
       _instance = this;
     }
 
-    void set_fallback(OsrReentryFn fallback) {
-      _fallback = fallback;
-    }
-
     const std::vector<Plan>& plans() const { return _plans; }
 
     void write_stats(std::ostream& out) const {
-      out << "OSR resumes " << _resumes.load() << " fallbacks " << _fallbacks.load() << std::endl;
+      out << "OSR resumes " << _resumes.load() << std::endl;
     }
 
     [[clang::preserve_none]] static void entry(uint8_t* buffer) {
@@ -185,8 +180,8 @@ namespace metajit {
       uint32_t id;
       std::memcpy(&id, buffer, sizeof(id));
       if (id >= self->_plans.size() || !self->_plans[id].valid) {
-        self->_fallbacks.fetch_add(1, std::memory_order_relaxed);
-        [[clang::musttail]] return self->_fallback(buffer);
+        std::cerr << "no osr plan for reentry closure " << id << std::endl;
+        std::abort();
       }
       self->prepare(buffer, self->_plans[id]);
       [[clang::musttail]] return osr_enter((uint8_t*) &self->_transfer);
