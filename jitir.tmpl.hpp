@@ -6343,6 +6343,20 @@ namespace metajit {
     return groups;
   }
 
+  inline bool could_alias(Inst* inst, const std::unordered_set<AliasingGroup>& groups) {
+    AliasingGroup group;
+    if (dynmatch(StoreInst, store, inst)) {
+      group = store->aliasing();
+    } else if (dynmatch(CondStoreInst, store, inst)) {
+      group = store->aliasing();
+    } else if (dynmatch(CallInst, call, inst); call && !call->flags().has(CallFlags::Pure)) {
+      group = call->aliasing();
+    } else {
+      return false;
+    }
+    return !groups.empty() && (group == 0 || groups.count(0) || groups.count(group));
+  }
+
   class BranchRegion {
   private:
     Block* _entry = nullptr;
@@ -6508,23 +6522,6 @@ namespace metajit {
       return target;
     }
 
-    static bool can_cross(Inst* inst, const std::unordered_set<AliasingGroup>& groups) {
-      if (inst->is_volatile()) {
-        return false;
-      }
-      AliasingGroup group;
-      if (dynmatch(StoreInst, store, inst)) {
-        group = store->aliasing();
-      } else if (dynmatch(CondStoreInst, store, inst)) {
-        group = store->aliasing();
-      } else if (dynmatch(CallInst, call, inst); call && !call->flags().has(CallFlags::Pure)) {
-        group = call->aliasing();
-      } else {
-        return true;
-      }
-      return groups.empty() || (group != 0 && !groups.count(0) && !groups.count(group));
-    }
-
     void sink_branch(Block* exit) {
       const std::optional<BranchRegion>& region = _regions[exit];
       if (!region.has_value() || _in_loop[region->entry()]) {
@@ -6560,7 +6557,7 @@ namespace metajit {
             return;
           }
           for (Inst* inst : *block) {
-            if (!can_cross(inst, groups)) {
+            if (inst->is_volatile() || could_alias(inst, groups)) {
               return;
             }
           }
