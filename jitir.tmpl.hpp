@@ -2963,7 +2963,7 @@ namespace metajit {
     std::unordered_set<AliasingGroup> groups;
     for (Block* block : blocks) {
       for (Inst* inst : *block) {
-        if (auto group = aliasing_group(inst)) {
+        if (std::optional<AliasingGroup> group = aliasing_group(inst)) {
           groups.insert(*group);
         }
       }
@@ -6534,7 +6534,6 @@ namespace metajit {
         return;
       }
       auto blocks = region->blocks();
-      bool reads_memory = false;
       for (Block* block : blocks) {
         if (_in_loop[block]) {
           return;
@@ -6543,15 +6542,9 @@ namespace metajit {
           if (inst->has_side_effect()) {
             return;
           }
-          if (dynmatch(LoadInst, load, inst); load && !load->flags().has(LoadFlags::Pure)) {
-            reads_memory = true;
-          }
         }
       }
-      std::unordered_set<AliasingGroup> groups;
-      if (reads_memory) {
-        groups = find_aliasing(blocks);
-      }
+      std::unordered_set<AliasingGroup> groups = find_aliasing(blocks);
       for (Block* block : *_section) {
         if (dominates(exit, block) && !dominates(target, block)) {
           if (block->name() == target->name()) {
