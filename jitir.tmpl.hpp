@@ -2944,13 +2944,48 @@ namespace metajit {
     }
   };
 
+  inline std::optional<AliasingGroup> aliasing_group(Inst* inst) {
+    if (dynmatch(LoadInst, load, inst)) {
+      return load->aliasing();
+    } else if (dynmatch(CondLoadInst, load, inst)) {
+      return load->aliasing();
+    } else if (dynmatch(StoreInst, store, inst)) {
+      return store->aliasing();
+    } else if (dynmatch(CondStoreInst, store, inst)) {
+      return store->aliasing();
+    } else if (dynmatch(CallInst, call, inst)) {
+      return call->aliasing();
+    }
+    return std::nullopt;
+  }
+
+  inline std::unordered_set<AliasingGroup> find_aliasing(const std::set<Block*>& blocks) {
+    std::unordered_set<AliasingGroup> groups;
+    for (Block* block : blocks) {
+      for (Inst* inst : *block) {
+        if (auto group = aliasing_group(inst)) {
+          groups.insert(*group);
+        }
+      }
+    }
+    return groups;
+  }
+
+  inline bool could_alias(AliasingGroup a, AliasingGroup b) {
+    return a == 0 || b == 0 || a == b;
+  }
+
+  inline bool could_alias(AliasingGroup group, const std::unordered_set<AliasingGroup>& groups) {
+    return !groups.empty() && (group == 0 || groups.count(0) || groups.count(group));
+  }
+
   inline bool could_alias(LoadInst* load, StoreInst* store) {
-    if (load->aliasing() == 0 || store->aliasing() == 0) {
-      return true;
+    if (!could_alias(load->aliasing(), store->aliasing())) {
+      return false;
     }
 
-    if (load->aliasing() != store->aliasing()) {
-      return false;
+    if (load->aliasing() == 0 || store->aliasing() == 0) {
+      return true;
     }
 
     if (load->aliasing() < 0) {
@@ -6323,40 +6358,6 @@ namespace metajit {
     }
   };
 
-  inline std::unordered_set<AliasingGroup> find_aliasing(const std::set<Block*>& blocks) {
-    std::unordered_set<AliasingGroup> groups;
-    for (Block* block : blocks) {
-      for (Inst* inst : *block) {
-        if (dynmatch(LoadInst, load, inst)) {
-          groups.insert(load->aliasing());
-        } else if (dynmatch(CondLoadInst, load, inst)) {
-          groups.insert(load->aliasing());
-        } else if (dynmatch(StoreInst, store, inst)) {
-          groups.insert(store->aliasing());
-        } else if (dynmatch(CondStoreInst, store, inst)) {
-          groups.insert(store->aliasing());
-        } else if (dynmatch(CallInst, call, inst)) {
-          groups.insert(call->aliasing());
-        }
-      }
-    }
-    return groups;
-  }
-
-  inline bool could_alias(Inst* inst, const std::unordered_set<AliasingGroup>& groups) {
-    AliasingGroup group;
-    if (dynmatch(StoreInst, store, inst)) {
-      group = store->aliasing();
-    } else if (dynmatch(CondStoreInst, store, inst)) {
-      group = store->aliasing();
-    } else if (dynmatch(CallInst, call, inst); call && !call->flags().has(CallFlags::Pure)) {
-      group = call->aliasing();
-    } else {
-      return false;
-    }
-    return !groups.empty() && (group == 0 || groups.count(0) || groups.count(group));
-  }
-
   class BranchRegion {
   private:
     Block* _entry = nullptr;
@@ -6557,8 +6558,15 @@ namespace metajit {
             return;
           }
           for (Inst* inst : *block) {
-            if (inst->is_volatile() || could_alias(inst, groups)) {
+            if (inst->is_volatile()) {
               return;
+            }
+            dynmatch(CallInst, call, inst);
+            if (dynamic_cast<StoreInst*>(inst) || dynamic_cast<CondStoreInst*>(inst) ||
+                (call && !call->flags().has(CallFlags::Pure))) {
+              if (could_alias(*aliasing_group(inst), groups)) {
+                return;
+              }
             }
           }
         }
