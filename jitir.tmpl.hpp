@@ -6380,33 +6380,50 @@ namespace metajit {
       return closed;
     }
 
-    struct Reads {
-      Value* ptr;
-      std::unordered_set<uint64_t> bytes;
-    };
-    using Aliasing = std::unordered_map<AliasingGroup, Reads>;
+    using Aliasing = std::unordered_set<AliasingGroup>;
 
     static std::optional<Aliasing> find_aliasing(const std::set<Block*>& blocks) {
       Aliasing groups;
       for (Block* block : blocks) {
         for (Inst* inst : *block) {
-          if (inst->has_side_effect()) {
+          if (inst->is_volatile()) {
             return std::nullopt;
           }
-          if (dynmatch(LoadInst, load, inst); load && !load->flags().has(LoadFlags::Pure)) {
-            auto& reads = groups.try_emplace(load->aliasing(), Reads{load->ptr(), {}}).first->second;
-            if (reads.ptr != load->ptr()) {
-              reads.ptr = nullptr;
+          if (dynmatch(LoadInst, load, inst)) {
+            if (!load->flags().has(LoadFlags::Pure)) {
+              groups.insert(load->aliasing());
             }
-            if (load->aliasing() > 0 && reads.ptr) {
-              for (size_t i = 0; i < type_size(load->type()); i++) {
-                reads.bytes.insert(load->offset() + i);
-              }
+          } else if (dynmatch(CondLoadInst, load, inst)) {
+            if (!load->flags().has(LoadFlags::Pure)) {
+              groups.insert(load->aliasing());
             }
+          } else if (dynmatch(CallInst, call, inst)) {
+            if (!call->flags().has(CallFlags::Pure) || call->flags().has(CallFlags::MustTail)) {
+              return std::nullopt;
+            }
+          } else if (inst->has_side_effect()) {
+            return std::nullopt;
           }
         }
       }
       return groups;
+    }
+
+    static bool can_cross(Inst* inst, const Aliasing& groups) {
+      if (inst->is_volatile()) {
+        return false;
+      }
+      AliasingGroup group;
+      if (dynmatch(StoreInst, store, inst)) {
+        group = store->aliasing();
+      } else if (dynmatch(CondStoreInst, store, inst)) {
+        group = store->aliasing();
+      } else if (dynmatch(CallInst, call, inst); call && !call->flags().has(CallFlags::Pure)) {
+        group = call->aliasing();
+      } else {
+        return true;
+      }
+      return groups.empty() || (group != 0 && !groups.count(0) && !groups.count(group));
     }
   };
 
@@ -6421,51 +6438,28 @@ namespace metajit {
     BlockMap<bool> _in_loop;
     BlockMap<size_t> _dom_start;
     BlockMap<size_t> _dom_end;
-    BlockMap<bool> _split;
-    std::vector<StoreInst*> _effects;
     NameMap<Block*> _parents;
     Uses _uses;
     bool _requires_reorder = false;
 
     void find_dominator_ranges() {
+      size_t next = 1;
       DominatorTree::Children children = _dom.children();
       for (auto [event, block] : children) {
         if (event == DominatorTree::Children::Event::Open) {
-          _dom_start[block] = _effects.size();
-          for (Inst* inst : *block) {
-            if (inst->has_side_effect()) {
-              _effects.push_back(dynamic_cast<StoreInst*>(inst));
-            }
-          }
+          _dom_start[block] = next++;
         } else {
-          _dom_end[block] = _effects.size();
+          _dom_end[block] = next;
         }
       }
     }
 
-    bool can_cross(const BranchRegion::Aliasing& groups, size_t start, size_t end) {
-      for (size_t i = start; i < end; i++) {
-        StoreInst* store = _effects[i];
-        if (!store || store->is_volatile()) {
-          return false;
-        }
-        if (!groups.empty() && (store->aliasing() == 0 || groups.count(0))) {
-          return false;
-        }
-        auto it = groups.find(store->aliasing());
-        if (it == groups.end()) {
-          continue;
-        }
-        if (store->aliasing() < 0 || it->second.ptr != store->ptr()) {
-          return false;
-        }
-        for (size_t byte = 0; byte < type_size(store->value()->type()); byte++) {
-          if (it->second.bytes.count(store->offset() + byte)) {
-            return false;
-          }
-        }
+    bool dominates(Block* dominator, Block* dominated) {
+      if (dominator->name() == dominated->name() || _dom_start[dominated] == 0) {
+        return dominator == dominated;
       }
-      return true;
+      return _dom_start[dominator] <= _dom_start[dominated] &&
+             _dom_start[dominated] < _dom_end[dominator];
     }
 
   public:
@@ -6543,7 +6537,7 @@ namespace metajit {
       }
       Block* entry = region->entry();
       Block* target = find_target(exit->args());
-      if (!target || target == exit || _split[target]) {
+      if (!target || target == exit) {
         return;
       }
       auto blocks = region->blocks();
@@ -6552,12 +6546,22 @@ namespace metajit {
           return;
         }
       }
-      auto aliasing = BranchRegion::find_aliasing(blocks);
-      if (!aliasing || !can_cross(*aliasing, _dom_start[exit], _dom_start[target]) ||
-          !can_cross(*aliasing, _dom_end[target], _dom_end[exit])) {
+      auto groups = BranchRegion::find_aliasing(blocks);
+      if (!groups) {
         return;
       }
-      _split[target] = true;
+      for (Block* block : *_section) {
+        if (dominates(exit, block) && !dominates(target, block)) {
+          if (block->name() == target->name()) {
+            return;
+          }
+          for (Inst* inst : *block) {
+            if (!BranchRegion::can_cross(inst, *groups)) {
+              return;
+            }
+          }
+        }
+      }
       Builder builder(_section);
       Block* continuation = builder.build_block_after(target, exit->args());
       continuation->set_name(target->name());
@@ -6594,7 +6598,6 @@ namespace metajit {
         _in_loop(section),
         _dom_start(section),
         _dom_end(section),
-        _split(section),
         _parents(section),
         _uses(section) {
       
@@ -6877,7 +6880,7 @@ namespace metajit {
           frame.successors.pop_back();
           if (_visited.insert(succ).second) {
             stack.push_back({succ, succ->successors()});
-          } else if (!finished[succ->name()] && _dt.dominates(succ, frame.block)) {
+          } else if (_dt.dominates(succ, frame.block)) {
             _seen_loop = true;
           } else if (!finished[succ->name()]) {
             _seen_irreducible_cycle = true;
