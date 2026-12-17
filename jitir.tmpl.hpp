@@ -6624,6 +6624,7 @@ namespace metajit {
     BlockMap<size_t> _dom_start;
     BlockMap<size_t> _dom_end;
     NameMap<Block*> _parents;
+    BlockMap<Block*> _sunk_to;
     Uses _uses;
     bool _requires_reorder = false;
 
@@ -6688,6 +6689,19 @@ namespace metajit {
       }
     }
 
+    Block* common_dominator(Block* a, Block* b) {
+      Block* common = _dom.common_dominator(a, b);
+      while (_sunk_to[a] != _sunk_to[common] || _sunk_to[b] != _sunk_to[common]) {
+        if (_sunk_to[a] != _sunk_to[common]) {
+          a = _sunk_to[a];
+        } else {
+          b = _sunk_to[b];
+        }
+        common = _dom.common_dominator(a, b);
+      }
+      return common;
+    }
+
     Block* find_target(NamedValue* value) {
       Block* target = nullptr;
       for (const Uses::Use& use : _uses.at(value)) {
@@ -6696,7 +6710,7 @@ namespace metajit {
           target = _parents[value];
           break;
         }
-        target = target ? _dom.common_dominator(target, user) : user;
+        target = target ? common_dominator(target, user) : user;
       }
       assert(_dom.dominates(_parents[value], target));
       while (target != _parents[value] && _in_loop[target]) {
@@ -6710,7 +6724,7 @@ namespace metajit {
       for (Arg* arg : args) {
         if (!_uses.at(arg).empty()) {
           Block* user = find_target(arg);
-          target = target ? _dom.common_dominator(target, user) : user;
+          target = target ? common_dominator(target, user) : user;
         }
       }
       return target;
@@ -6753,6 +6767,9 @@ namespace metajit {
       Inst* last = target->terminator();
       target->remove(first, last);
       continuation->add(first, last);
+      for (Block* block : blocks) {
+        _sunk_to[block] = target;
+      }
       blocks.insert(entry);
       const std::map<Block*, Block*> substs = {{exit, continuation}};
       for (Block* block : blocks) {
@@ -6783,6 +6800,7 @@ namespace metajit {
         _dom_start(section),
         _dom_end(section),
         _parents(section),
+        _sunk_to(section),
         _uses(section) {
       
       assert(section->ordering() >= BlockOrdering::Dominator);
