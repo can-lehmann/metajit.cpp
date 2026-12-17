@@ -6785,7 +6785,7 @@ namespace metajit {
           return;
         }
         for (Inst* inst : *block) {
-          if (inst->has_side_effect()) {
+          if (inst->has_side_effect() || is_lifetime_marker(inst)) {
             return;
           }
         }
@@ -6797,7 +6797,7 @@ namespace metajit {
             return;
           }
           for (Inst* inst : *block) {
-            if (inst->is_volatile()) {
+            if (inst->is_volatile() || is_lifetime_marker(inst)) {
               return;
             }
             dynmatch(CallInst, call, inst);
