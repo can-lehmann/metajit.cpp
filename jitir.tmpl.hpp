@@ -577,6 +577,8 @@ namespace metajit {
     }
   };
 
+  using AliasingGroup = int32_t;
+
   class Inst: public NamedValue, public lwir::LinkedListItem<Inst> {
   private:
     lwir::Span<Value*> _args;
@@ -662,6 +664,7 @@ namespace metajit {
       write(stream);
     }
 
+    std::optional<AliasingGroup> maybe_aliasing() const;
     bool is_volatile() const;
     bool has_side_effect() const;
     bool could_trap() const;
@@ -1035,8 +1038,6 @@ metajit::PrettyStream& operator<<(metajit::PrettyStream& stream, metajit::Metada
 }
 
 namespace metajit {
-  using AliasingGroup = int32_t;
-
   /* ${insts} */
 
   inline bool is_lifetime_marker(Inst* inst) {
@@ -1057,6 +1058,21 @@ namespace metajit {
 
   bool Inst::is_commutative() const {
     return /* ${commutative_checks} */;
+  }
+
+  std::optional<AliasingGroup> Inst::maybe_aliasing() const {
+    if (dynmatch(const LoadInst, load, this)) {
+      return load->aliasing();
+    } else if (dynmatch(const CondLoadInst, load, this)) {
+      return load->aliasing();
+    } else if (dynmatch(const StoreInst, store, this)) {
+      return store->aliasing();
+    } else if (dynmatch(const CondStoreInst, store, this)) {
+      return store->aliasing();
+    } else if (dynmatch(const CallInst, call, this)) {
+      return call->aliasing();
+    }
+    return std::nullopt;
   }
 
   bool Inst::is_volatile() const {
@@ -3068,14 +3084,34 @@ namespace metajit {
     }
   };
 
+  inline std::unordered_set<AliasingGroup> find_aliasing(const std::set<Block*>& blocks) {
+    std::unordered_set<AliasingGroup> groups;
+    for (Block* block : blocks) {
+      for (Inst* inst : *block) {
+        if (std::optional<AliasingGroup> group = inst->maybe_aliasing()) {
+          groups.insert(*group);
+        }
+      }
+    }
+    return groups;
+  }
+
+  inline bool could_alias(AliasingGroup a, AliasingGroup b) {
+    return a == 0 || b == 0 || a == b;
+  }
+
+  inline bool could_alias(AliasingGroup group, const std::unordered_set<AliasingGroup>& groups) {
+    return !groups.empty() && (group == 0 || groups.count(0) || groups.count(group));
+  }
+
   template <class LoadT>
   inline bool could_alias(LoadT* load, StoreInst* store) {
-    if (load->aliasing() == 0 || store->aliasing() == 0) {
-      return true;
+    if (!could_alias(load->aliasing(), store->aliasing())) {
+      return false;
     }
 
-    if (load->aliasing() != store->aliasing()) {
-      return false;
+    if (load->aliasing() == 0 || store->aliasing() == 0) {
+      return true;
     }
 
     if (load->aliasing() < 0) {
@@ -6610,6 +6646,9 @@ namespace metajit {
       return closed;
     }
 
+    std::unordered_set<AliasingGroup> find_aliasing() const {
+      return metajit::find_aliasing(blocks());
+    }
   };
 
   class CodeSinking: public Pass<CodeSinking> {
@@ -6746,16 +6785,27 @@ namespace metajit {
           return;
         }
         for (Inst* inst : *block) {
-          if (inst->has_side_effect()) {
+          if (inst->has_side_effect() || is_lifetime_marker(inst)) {
             return;
           }
         }
       }
+      std::unordered_set<AliasingGroup> groups = find_aliasing(blocks);
       for (Block* block : *_section) {
         if (dominates(exit, block) && !dominates(target, block)) {
+          if (block->name() == target->name()) {
+            return;
+          }
           for (Inst* inst : *block) {
-            if (inst->has_side_effect()) {
+            if (inst->is_volatile() || is_lifetime_marker(inst)) {
               return;
+            }
+            dynmatch(CallInst, call, inst);
+            if (dynamic_cast<StoreInst*>(inst) || dynamic_cast<CondStoreInst*>(inst) ||
+                (call && !call->flags().has(CallFlags::Pure))) {
+              if (could_alias(*inst->maybe_aliasing(), groups)) {
+                return;
+              }
             }
           }
         }
