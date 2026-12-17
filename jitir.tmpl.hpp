@@ -6380,43 +6380,64 @@ namespace metajit {
       return closed;
     }
 
-    static std::optional<std::unordered_set<AliasingGroup>> find_aliasing(const std::set<Block*>& blocks) {
-      std::unordered_set<AliasingGroup> groups;
+    static std::optional<AliasingGroup> read_group(Inst* inst) {
+      if (dynmatch(LoadInst, load, inst); load && !load->flags().has(LoadFlags::Pure)) {
+        return load->aliasing();
+      }
+      if (dynmatch(CondLoadInst, load, inst); load && !load->flags().has(LoadFlags::Pure)) {
+        return load->aliasing();
+      }
+      return std::nullopt;
+    }
+
+    static std::optional<AliasingGroup> write_group(Inst* inst) {
+      if (dynmatch(StoreInst, store, inst)) {
+        return store->aliasing();
+      }
+      if (dynmatch(CondStoreInst, store, inst)) {
+        return store->aliasing();
+      }
+      if (dynmatch(CallInst, call, inst); call && !call->flags().has(CallFlags::Pure)) {
+        return call->aliasing();
+      }
+      return std::nullopt;
+    }
+
+    struct Aliasing {
+      std::unordered_set<AliasingGroup> accesses;
+      std::unordered_set<AliasingGroup> writes;
+
+      bool can_cross(Inst* inst) const {
+        if (inst->is_volatile()) {
+          return false;
+        }
+        if (auto group = write_group(inst)) {
+          return accesses.empty() || (*group != 0 && !accesses.count(0) && !accesses.count(*group));
+        }
+        if (auto group = read_group(inst)) {
+          return writes.empty() || (*group != 0 && !writes.count(0) && !writes.count(*group));
+        }
+        return true;
+      }
+    };
+
+    static std::optional<Aliasing> find_aliasing(const std::set<Block*>& blocks) {
+      Aliasing result;
       for (Block* block : blocks) {
         for (Inst* inst : *block) {
-          if (dynmatch(CondLoadInst, load, inst); load && !load->is_volatile()) {
-            if (!load->flags().has(LoadFlags::Pure)) {
-              groups.insert(load->aliasing());
-            }
-          } else if (dynmatch(CallInst, call, inst)) {
-            if (!call->flags().has(CallFlags::Pure) || call->flags().has(CallFlags::MustTail)) {
-              return std::nullopt;
-            }
-          } else if (inst->has_side_effect()) {
+          dynmatch(CallInst, call, inst);
+          if (inst->is_volatile() || (call && call->flags().has(CallFlags::MustTail))) {
             return std::nullopt;
-          } else if (dynmatch(LoadInst, load, inst); load && !load->flags().has(LoadFlags::Pure)) {
-            groups.insert(load->aliasing());
+          }
+          if (auto group = write_group(inst)) {
+            result.writes.insert(*group);
+            result.accesses.insert(*group);
+          } else if (auto group = read_group(inst)) {
+            result.accesses.insert(*group);
           }
         }
       }
-      return groups;
-    }
-
-    static bool can_cross(Inst* inst, const std::unordered_set<AliasingGroup>& groups) {
-      if (inst->is_volatile()) {
-        return false;
-      }
-      AliasingGroup group;
-      if (dynmatch(StoreInst, store, inst)) {
-        group = store->aliasing();
-      } else if (dynmatch(CondStoreInst, store, inst)) {
-        group = store->aliasing();
-      } else if (dynmatch(CallInst, call, inst); call && !call->flags().has(CallFlags::Pure)) {
-        group = call->aliasing();
-      } else {
-        return true;
-      }
-      return groups.empty() || (group != 0 && !groups.count(0) && !groups.count(group));
+      return result;
     }
   };
 
@@ -6540,16 +6561,16 @@ namespace metajit {
         }
       }
       auto groups = BranchRegion::find_aliasing(blocks);
-      if (!groups) {
+      if (!groups || (!groups->writes.empty() && !_postdom.dominates(target, exit))) {
         return;
       }
       for (Block* block : *_section) {
         if (dominates(exit, block) && !dominates(target, block)) {
-          if (block->name() == target->name()) {
+          if (block->name() == target->name() || (!groups->writes.empty() && _in_loop[block])) {
             return;
           }
           for (Inst* inst : *block) {
-            if (!BranchRegion::can_cross(inst, *groups)) {
+            if (!groups->can_cross(inst)) {
               return;
             }
           }
