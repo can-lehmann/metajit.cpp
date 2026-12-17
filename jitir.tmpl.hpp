@@ -6323,6 +6323,26 @@ namespace metajit {
     }
   };
 
+  inline std::unordered_set<AliasingGroup> find_aliasing(const std::set<Block*>& blocks) {
+    std::unordered_set<AliasingGroup> groups;
+    for (Block* block : blocks) {
+      for (Inst* inst : *block) {
+        if (dynmatch(LoadInst, load, inst)) {
+          groups.insert(load->aliasing());
+        } else if (dynmatch(CondLoadInst, load, inst)) {
+          groups.insert(load->aliasing());
+        } else if (dynmatch(StoreInst, store, inst)) {
+          groups.insert(store->aliasing());
+        } else if (dynmatch(CondStoreInst, store, inst)) {
+          groups.insert(store->aliasing());
+        } else if (dynmatch(CallInst, call, inst)) {
+          groups.insert(call->aliasing());
+        }
+      }
+    }
+    return groups;
+  }
+
   class BranchRegion {
   private:
     Block* _entry = nullptr;
@@ -6380,28 +6400,8 @@ namespace metajit {
       return closed;
     }
 
-    static std::unordered_set<AliasingGroup> find_aliasing(const std::set<Block*>& blocks) {
-      std::unordered_set<AliasingGroup> groups;
-      for (Block* block : blocks) {
-        for (Inst* inst : *block) {
-          if (dynmatch(LoadInst, load, inst)) {
-            groups.insert(load->aliasing());
-          } else if (dynmatch(CondLoadInst, load, inst)) {
-            groups.insert(load->aliasing());
-          } else if (dynmatch(StoreInst, store, inst)) {
-            groups.insert(store->aliasing());
-          } else if (dynmatch(CondStoreInst, store, inst)) {
-            groups.insert(store->aliasing());
-          } else if (dynmatch(CallInst, call, inst)) {
-            groups.insert(call->aliasing());
-          }
-        }
-      }
-      return groups;
-    }
-
     std::unordered_set<AliasingGroup> find_aliasing() const {
-      return find_aliasing(blocks());
+      return metajit::find_aliasing(blocks());
     }
   };
 
@@ -6552,7 +6552,7 @@ namespace metajit {
       }
       std::unordered_set<AliasingGroup> groups;
       if (reads_memory) {
-        groups = BranchRegion::find_aliasing(blocks);
+        groups = find_aliasing(blocks);
       }
       for (Block* block : *_section) {
         if (dominates(exit, block) && !dominates(target, block)) {
