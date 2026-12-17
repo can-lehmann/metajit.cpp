@@ -64,11 +64,11 @@ namespace metajit {
 
     Layout* deref(std::optional<uint64_t> offset) override {
       if (!offset) {
-        throw std::runtime_error("Layout2Aliasing: Record layout requires an offset");
+        throw_error(std::runtime_error, "Layout2Aliasing: Record layout requires an offset");
       }
       Layout* field = at(*offset);
       if (!field) {
-        throw std::runtime_error("Layout2Aliasing: no declared field at offset " + std::to_string(*offset));
+        throw_error(std::runtime_error, "Layout2Aliasing: no declared field at offset " << *offset);
       }
       return field;
     }
@@ -181,7 +181,7 @@ namespace metajit {
           return true;
         }
         if (layout != other.layout || *offset != *other.offset) {
-          throw std::runtime_error("Layout2Aliasing: conflicting pointer meet");
+          throw_error(std::runtime_error, "Layout2Aliasing: conflicting pointer meet");
         }
         return false;
       }
@@ -242,7 +242,7 @@ namespace metajit {
                   *ptr.offset += constant->value();
                 } else {
                   if (dynamic_cast<RecordLayout*>(ptr.layout)) {
-                    throw std::runtime_error("Layout2Aliasing: Record layout requires a constant offset");
+                    throw_error(std::runtime_error, "Layout2Aliasing: Record layout requires a constant offset");
                   }
                   ptr.offset = std::nullopt;
                 }
@@ -271,7 +271,7 @@ namespace metajit {
                 changed |= _pointers[inst].meet(at(inst->arg(0)));
               }
             } else if (dynamic_cast<SelectInst*>(inst) && inst->type() == Type::Ptr) {
-              throw std::runtime_error("Layout2Aliasing: pointer Select is unsupported");
+              throw_error(std::runtime_error, "Layout2Aliasing: pointer Select is unsupported");
             }
           }
         }
@@ -322,12 +322,12 @@ namespace metajit {
       if (_group_ids.find(ptr) == _group_ids.end()) {
         if (dynamic_cast<RecordLayout*>(ptr.layout) && ptr.layout->singleton()) {
           if (_last_exact_group == -INT32_MAX) {
-            throw std::overflow_error("Layout2Aliasing: exhausted exact aliasing groups");
+            throw_error(std::overflow_error, "Layout2Aliasing: exhausted exact aliasing groups");
           }
           _group_ids[ptr] = --_last_exact_group;
         } else {
           if (_last_group == INT32_MAX) {
-            throw std::overflow_error("Layout2Aliasing: exhausted aliasing groups");
+            throw_error(std::overflow_error, "Layout2Aliasing: exhausted aliasing groups");
           }
           _group_ids[ptr] = ++_last_group;
         }

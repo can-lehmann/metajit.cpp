@@ -274,7 +274,7 @@ namespace metajit {
       } else if (llvm::AllocaInst* alloca = llvm::dyn_cast<llvm::AllocaInst>(inst)) {
         auto size = alloca->getAllocationSize(_data_layout);
         if (!size || size->isScalable()) {
-          throw std::runtime_error("Cannot lower LLVM alloca without a fixed size");
+          throw_error(std::runtime_error, "Cannot lower LLVM alloca without a fixed size");
         }
         uint64_t align = alloca->getAlign().value();
         assert((uint32_t) align == align);

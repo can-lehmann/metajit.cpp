@@ -181,6 +181,8 @@ namespace metajit {
           constant->value(),
           false
         );
+      } else if (dynmatch(Poison, poison, value)) {
+        return llvm::PoisonValue::get(emit_type(poison->type()));
       } else if (dynmatch(Symbol, symbol, value)) {
         std::string name(symbol->symbol().data(), symbol->symbol().size());
         llvm::FunctionCallee callee = _module->getOrInsertFunction(
