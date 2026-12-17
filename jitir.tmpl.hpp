@@ -6354,7 +6354,7 @@ namespace metajit {
     }
 
 
-    std::set<Block*> blocks(size_t limit = SIZE_MAX) const {
+    std::set<Block*> blocks() const {
       std::deque<Block*> open;
       std::set<Block*> closed;
       #define insert(block) \
@@ -6366,7 +6366,7 @@ namespace metajit {
       insert(branch()->true_block());
       insert(branch()->false_block());
 
-      while (!open.empty() && closed.size() <= limit) {
+      while (!open.empty()) {
         Block* block = open.front();
         open.pop_front();
         
@@ -6380,64 +6380,33 @@ namespace metajit {
       return closed;
     }
 
-    struct Aliasing {
-      struct Reads {
-        Value* ptr;
-        std::vector<uint64_t> bytes;
-      };
-      std::map<AliasingGroup, Reads> groups;
-
-      bool could_alias(StoreInst* store) const {
-        if (store->aliasing() == 0 || groups.count(0)) {
-          return !groups.empty();
-        }
-        auto it = groups.find(store->aliasing());
-        if (it == groups.end()) {
-          return false;
-        }
-        if (store->aliasing() < 0 || it->second.ptr != store->ptr()) {
-          return true;
-        }
-        const auto& bytes = it->second.bytes;
-        for (size_t i = 0; i < type_size(store->value()->type()); i++) {
-          if (std::binary_search(bytes.begin(), bytes.end(), store->offset() + i)) {
-            return true;
-          }
-        }
-        return false;
-      }
+    struct Reads {
+      Value* ptr;
+      std::unordered_set<uint64_t> bytes;
     };
+    using Aliasing = std::unordered_map<AliasingGroup, Reads>;
 
-    static std::optional<Aliasing> find_aliasing(const std::set<Block*>& blocks, size_t& budget) {
-      Aliasing result;
+    static std::optional<Aliasing> find_aliasing(const std::set<Block*>& blocks) {
+      Aliasing groups;
       for (Block* block : blocks) {
         for (Inst* inst : *block) {
-          if (!budget || inst->has_side_effect()) {
+          if (inst->has_side_effect()) {
             return std::nullopt;
           }
-          budget--;
-          dynmatch(LoadInst, load, inst);
-          if (!load || load->flags().has(LoadFlags::Pure)) {
-            continue;
-          }
-          auto [it, inserted] = result.groups.try_emplace(load->aliasing());
-          auto& reads = it->second;
-          if (inserted) {
-            reads.ptr = load->ptr();
-          } else if (reads.ptr != load->ptr()) {
-            reads.ptr = nullptr;
-          }
-          if (load->aliasing() > 0 && reads.ptr) {
-            for (size_t i = 0; i < type_size(load->type()); i++) {
-              reads.bytes.push_back(load->offset() + i);
+          if (dynmatch(LoadInst, load, inst); load && !load->flags().has(LoadFlags::Pure)) {
+            auto& reads = groups.try_emplace(load->aliasing(), Reads{load->ptr(), {}}).first->second;
+            if (reads.ptr != load->ptr()) {
+              reads.ptr = nullptr;
+            }
+            if (load->aliasing() > 0 && reads.ptr) {
+              for (size_t i = 0; i < type_size(load->type()); i++) {
+                reads.bytes.insert(load->offset() + i);
+              }
             }
           }
         }
       }
-      for (auto& [group, reads] : result.groups) {
-        std::sort(reads.bytes.begin(), reads.bytes.end());
-      }
-      return result;
+      return groups;
     }
   };
 
@@ -6454,7 +6423,6 @@ namespace metajit {
     BlockMap<size_t> _dom_end;
     BlockMap<bool> _split;
     std::vector<StoreInst*> _effects;
-    size_t _branch_budget;
     NameMap<Block*> _parents;
     Uses _uses;
     bool _requires_reorder = false;
@@ -6466,11 +6434,7 @@ namespace metajit {
           _dom_start[block] = _effects.size();
           for (Inst* inst : *block) {
             if (inst->has_side_effect()) {
-              dynmatch(StoreInst, store, inst);
-              if (inst->is_volatile()) {
-                store = nullptr;
-              }
-              _effects.push_back(store);
+              _effects.push_back(dynamic_cast<StoreInst*>(inst));
             }
           }
         } else {
@@ -6479,12 +6443,27 @@ namespace metajit {
       }
     }
 
-    bool can_cross(const BranchRegion::Aliasing& aliasing, size_t start, size_t end) {
+    bool can_cross(const BranchRegion::Aliasing& groups, size_t start, size_t end) {
       for (size_t i = start; i < end; i++) {
-        if (!_branch_budget || !_effects[i] || aliasing.could_alias(_effects[i])) {
+        StoreInst* store = _effects[i];
+        if (!store || store->is_volatile()) {
           return false;
         }
-        _branch_budget--;
+        if (!groups.empty() && (store->aliasing() == 0 || groups.count(0))) {
+          return false;
+        }
+        auto it = groups.find(store->aliasing());
+        if (it == groups.end()) {
+          continue;
+        }
+        if (store->aliasing() < 0 || it->second.ptr != store->ptr()) {
+          return false;
+        }
+        for (size_t byte = 0; byte < type_size(store->value()->type()); byte++) {
+          if (it->second.bytes.count(store->offset() + byte)) {
+            return false;
+          }
+        }
       }
       return true;
     }
@@ -6564,21 +6543,16 @@ namespace metajit {
       }
       Block* entry = region->entry();
       Block* target = find_target(exit->args());
-      if (!target || target == exit || _split[target] || !_branch_budget) {
+      if (!target || target == exit || _split[target]) {
         return;
       }
-      auto blocks = region->blocks(_branch_budget);
-      if (blocks.size() > _branch_budget) {
-        _branch_budget = 0;
-        return;
-      }
-      _branch_budget -= blocks.size();
+      auto blocks = region->blocks();
       for (Block* block : blocks) {
         if (_in_loop[block]) {
           return;
         }
       }
-      auto aliasing = BranchRegion::find_aliasing(blocks, _branch_budget);
+      auto aliasing = BranchRegion::find_aliasing(blocks);
       if (!aliasing || !can_cross(*aliasing, _dom_start[exit], _dom_start[target]) ||
           !can_cross(*aliasing, _dom_end[target], _dom_end[exit])) {
         return;
@@ -6621,7 +6595,6 @@ namespace metajit {
         _dom_start(section),
         _dom_end(section),
         _split(section),
-        _branch_budget(8 * section->name_count()),
         _parents(section),
         _uses(section) {
       
@@ -6904,12 +6877,10 @@ namespace metajit {
           frame.successors.pop_back();
           if (_visited.insert(succ).second) {
             stack.push_back({succ, succ->successors()});
+          } else if (!finished[succ->name()] && _dt.dominates(succ, frame.block)) {
+            _seen_loop = true;
           } else if (!finished[succ->name()]) {
-            if (_dt.dominates(succ, frame.block)) {
-              _seen_loop = true;
-            } else {
-              _seen_irreducible_cycle = true;
-            }
+            _seen_irreducible_cycle = true;
           }
         }
       }
