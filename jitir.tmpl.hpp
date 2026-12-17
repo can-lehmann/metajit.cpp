@@ -6380,20 +6380,11 @@ namespace metajit {
       return closed;
     }
 
-    using Aliasing = std::unordered_set<AliasingGroup>;
-
-    static std::optional<Aliasing> find_aliasing(const std::set<Block*>& blocks) {
-      Aliasing groups;
+    static std::optional<std::unordered_set<AliasingGroup>> find_aliasing(const std::set<Block*>& blocks) {
+      std::unordered_set<AliasingGroup> groups;
       for (Block* block : blocks) {
         for (Inst* inst : *block) {
-          if (inst->is_volatile()) {
-            return std::nullopt;
-          }
-          if (dynmatch(LoadInst, load, inst)) {
-            if (!load->flags().has(LoadFlags::Pure)) {
-              groups.insert(load->aliasing());
-            }
-          } else if (dynmatch(CondLoadInst, load, inst)) {
+          if (dynmatch(CondLoadInst, load, inst); load && !load->is_volatile()) {
             if (!load->flags().has(LoadFlags::Pure)) {
               groups.insert(load->aliasing());
             }
@@ -6403,13 +6394,15 @@ namespace metajit {
             }
           } else if (inst->has_side_effect()) {
             return std::nullopt;
+          } else if (dynmatch(LoadInst, load, inst); load && !load->flags().has(LoadFlags::Pure)) {
+            groups.insert(load->aliasing());
           }
         }
       }
       return groups;
     }
 
-    static bool can_cross(Inst* inst, const Aliasing& groups) {
+    static bool can_cross(Inst* inst, const std::unordered_set<AliasingGroup>& groups) {
       if (inst->is_volatile()) {
         return false;
       }
