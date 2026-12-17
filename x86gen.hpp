@@ -797,6 +797,16 @@ namespace metajit {
             assert(false && "Unsupported constant type");
         }
         return reg;
+      } else if (dynmatch(Poison, poison, value)) {
+        Reg reg = vreg(poison->type());
+        if (is_float(poison->type())) {
+          Reg tmp = vreg();
+          _builder.mov64_imm(tmp, uint64_t(0));
+          _builder.movq(reg, tmp);
+        } else {
+          _builder.mov64_imm(reg, uint64_t(0));
+        }
+        return reg;
       } else if (dynmatch(Symbol, symbol, value)) {
         Reg reg = vreg();
         std::string name(symbol->symbol().data(), symbol->symbol().size());
