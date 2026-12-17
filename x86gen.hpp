@@ -797,6 +797,8 @@ namespace metajit {
             assert(false && "Unsupported constant type");
         }
         return reg;
+      } else if (dynmatch(Poison, poison, value)) {
+        return vreg(_section->context().build_const(poison->type(), 0));
       } else if (dynmatch(Symbol, symbol, value)) {
         Reg reg = vreg();
         std::string name(symbol->symbol().data(), symbol->symbol().size());
