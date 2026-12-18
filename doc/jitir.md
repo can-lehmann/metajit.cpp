@@ -209,6 +209,8 @@ Type Checks:
 
 ### Load
 
+Loading a Bool from a byte other than 0 or 1 is undefined behaviour.
+
 Arguments
 
 - **ptr**: `Value*`
@@ -241,7 +243,7 @@ Type Checks:
 
 ### CondLoad
 
-Load if enable is true. Otherwise, memory is not accessed and the result is poison. A poison enable is undefined behaviour.
+Load if enable is true. Otherwise, memory is not accessed and the result is poison. A poison enable is undefined behaviour. Loading a Bool from a byte other than 0 or 1 is undefined behaviour.
 
 Arguments
 

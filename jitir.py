@@ -506,7 +506,8 @@ jitir = IR(
                 Arg("offset", Type("uint64_t"), setter=True)
             ],
             type = "type",
-            type_checks = ["ptr->type() == Type::Ptr"]
+            type_checks = ["ptr->type() == Type::Ptr"],
+            doc = "Loading a Bool from a byte other than 0 or 1 is undefined behaviour."
         ),
         Inst("Store",
             args = [
@@ -533,7 +534,7 @@ jitir = IR(
                 "ptr->type() == Type::Ptr",
                 "enable->type() == Type::Bool"
             ],
-            doc = "Load if enable is true. Otherwise, memory is not accessed and the result is poison. A poison enable is undefined behaviour."
+            doc = "Load if enable is true. Otherwise, memory is not accessed and the result is poison. A poison enable is undefined behaviour. Loading a Bool from a byte other than 0 or 1 is undefined behaviour."
         ),
         Inst("CondStore",
             args = [

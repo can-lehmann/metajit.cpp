@@ -391,6 +391,22 @@ namespace metajit {
         return result;
       }
 
+      ValueState emit_load(Block* block, const ValueState& ptr, Type type, uint64_t offset, z3::expr enable) {
+        BlockData& data = _blocks.at(block);
+        z3::expr active = data.active && enable;
+        data.ub = data.ub || (active && ptr.is_poison());
+        if (!ptr.has_provenance()) {
+          return ValueState(type, _context.bv_val(0, type_width(type)));
+        }
+        ValueState pointer = ptr.add_ptr(offset);
+        if (type == Type::Bool) {
+          ValueState byte = memory_state(block).load(pointer, Type::Int8);
+          data.ub = data.ub || (active && z3::ugt(byte.value(), 1));
+          return resize(byte, Type::Bool, false);
+        }
+        return memory_state(block).load(pointer, type);
+      }
+
       void emit_store(Block* block, const ValueState& ptr_state, Value* value, uint64_t offset, z3::expr enable) {
         ValueState val_state = emit(value);
         _blocks.at(block).ub = _blocks.at(block).ub ||
@@ -464,26 +480,12 @@ namespace metajit {
         } else if (dynmatch(FloatToIntSInst, float_to_int, inst)) {
           return float_to_int_s(emit(float_to_int->arg(0)), float_to_int->type());
         } else if (dynmatch(LoadInst, load, inst)) {
-          ValueState ptr_state = emit(load->arg(0));
-          _blocks.at(block).ub = _blocks.at(block).ub ||
-            (_blocks.at(block).active && ptr_state.is_poison());
-          if (ptr_state.has_provenance()) {
-            ValueState pointer = ptr_state.add_ptr(load->offset());
-            return memory_state(block).load(pointer, load->type());
-          }
-          return ValueState(load->type(), _context.bv_val(0, type_width(load->type())));
+          return emit_load(block, emit(load->ptr()), load->type(), load->offset(), _context.bool_val(true));
         } else if (dynmatch(StoreInst, store, inst)) {
           emit_store(block, emit(store->ptr()), store->value(), store->offset(), _context.bool_val(true));
         } else if (dynmatch(CondLoadInst, load, inst)) {
           z3::expr enable = emit_enable(block, load->enable());
-          ValueState ptr_state = emit(load->ptr());
-          _blocks.at(block).ub = _blocks.at(block).ub ||
-            (_blocks.at(block).active && enable && ptr_state.is_poison());
-          ValueState result(load->type(), _context.bv_val(0, type_width(load->type())));
-          if (ptr_state.has_provenance()) {
-            ValueState pointer = ptr_state.add_ptr(load->offset());
-            result = memory_state(block).load(pointer, load->type());
-          }
+          ValueState result = emit_load(block, emit(load->ptr()), load->type(), load->offset(), enable);
           result.set_poison(result.is_poison() || !enable);
           return result;
         } else if (dynmatch(CondStoreInst, store, inst)) {

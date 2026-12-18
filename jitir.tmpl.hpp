@@ -4461,6 +4461,7 @@ namespace metajit {
         if constexpr (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__) {
           value >>= (sizeof(value) - size) * 8;
         }
+        assert((type != Type::Bool || value <= 1) && "Invalid Bool load is undefined behaviour");
         return Bits::constant(type, value);
       }
 
