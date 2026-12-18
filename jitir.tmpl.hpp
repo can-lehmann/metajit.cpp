@@ -1564,10 +1564,6 @@ namespace metajit {
       return build_div_s(a, b);
     }
 
-    Value* fold_div_u(Value* a, Value* b) {
-      return build_div_u(a, b);
-    }
-
     Value* fold_mod_s(Value* a, Value* b) {
       return build_mod_s(a, b);
     }
@@ -2084,6 +2080,10 @@ namespace metajit {
 
     Value* build_mul_high_u(Value* a, Value* b) {
       return Builder::fold_mul_high_u(a, b);
+    }
+
+    Value* build_div_u(Value* a, Value* b) {
+      return Builder::fold_div_u(a, b);
     }
 
     Value* build_mod_s(Value* a, Value* b) {
