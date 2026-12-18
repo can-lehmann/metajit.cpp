@@ -636,6 +636,11 @@ namespace metajit {
           _context(context) {
         
         for (Block* block : *section) {
+          for (Block* successor : block->successors()) {
+            if (successor->name() <= block->name()) {
+              throw std::runtime_error("Translation validation requires acyclic control flow in topological order");
+            }
+          }
           _blocks.emplace(block, BlockData(context, block));
         }
 
