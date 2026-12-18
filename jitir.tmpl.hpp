@@ -3312,14 +3312,6 @@ namespace metajit {
       }
     }
 
-    void invalidate(AliasingGroup aliasing) {
-      if (aliasing > 0) {
-        _groups[aliasing].is_invalid = true;
-      } else {
-        _min_exact_group = std::min(_min_exact_group, aliasing);
-      }
-    }
-
     AliasingGroup apply(AliasingGroup aliasing, uint64_t offset) {
       assert(aliasing > 0);
       if (_groups[aliasing].is_invalid) {
@@ -3337,26 +3329,20 @@ namespace metajit {
       assert(!_only_base || _only_base->type() == Type::Ptr);
       for (Block* block : *section) {
         for (Inst* inst : *block) {
-          if (dynmatch(LoadInst, load, inst)) {
-            if (load->aliasing() > 0) {
-              _loads.push_back(load);
-              access(load->aliasing(), load->ptr(), load->offset(), inst->type());
-            } else {
-              _min_exact_group = std::min(_min_exact_group, load->aliasing());
-            }
+          auto group = inst->maybe_aliasing();
+          if (!group) {
+            continue;
+          }
+          if (*group <= 0) {
+            _min_exact_group = std::min(_min_exact_group, *group);
+          } else if (dynmatch(LoadInst, load, inst)) {
+            _loads.push_back(load);
+            access(*group, load->ptr(), load->offset(), load->type());
           } else if (dynmatch(StoreInst, store, inst)) {
-            if (store->aliasing() > 0) {
-              _stores.push_back(store);
-              access(store->aliasing(), store->ptr(), store->offset(), store->value()->type());
-            } else {
-              _min_exact_group = std::min(_min_exact_group, store->aliasing());
-            }
-          } else if (dynmatch(CallInst, call, inst)) {
-            invalidate(call->aliasing());
-          } else if (dynmatch(CondLoadInst, load, inst)) {
-            invalidate(load->aliasing());
-          } else if (dynmatch(CondStoreInst, store, inst)) {
-            invalidate(store->aliasing());
+            _stores.push_back(store);
+            access(*group, store->ptr(), store->offset(), store->value()->type());
+          } else {
+            _groups[*group].is_invalid = true;
           }
         }
       }
@@ -3443,45 +3429,34 @@ namespace metajit {
     DeadStoreElim(Section* section): Pass(section), _unused(section) {
       for (Block* block : *section) {
         for (Inst* inst : *block) {
+          auto group = inst->maybe_aliasing();
+          if (!group) {
+            continue;
+          }
           if (dynmatch(StoreInst, store, inst)) {
-            if (store->aliasing() < 0) {
-              _last_store[-store->aliasing()] = store;
+            if (*group < 0) {
+              _last_store[-*group] = store;
               _unused[store] = true;
-              _cond_candidates.erase(store->aliasing());
-            } else if (store->aliasing() > 0) {
+              _cond_candidates.erase(*group);
+            } else if (*group > 0) {
               record_overwrite(store);
             }
           } else if (dynmatch(CondStoreInst, cond_store, inst)) {
-            if (cond_store->aliasing() < 0 && !cond_store->is_volatile()) {
+            if (*group < 0 && !cond_store->is_volatile()) {
               _unused[cond_store] = true;
-              _cond_candidates[cond_store->aliasing()].push_back(cond_store);
+              _cond_candidates[*group].push_back(cond_store);
             }
-          } else if (dynmatch(LoadInst, load, inst)) {
-            if (load->aliasing() < 0) {
-              StoreInst* store = _last_store[-load->aliasing()];
-              if (store) {
-                _unused[store] = false;
-              }
-              release_cond_candidates(load->aliasing());
-            } else if (load->aliasing() == 0) {
-              mark_stores_live();
-            } else {
-              forget_possibly_read_stores(load);
-            }
-          } else if (dynmatch(CondLoadInst, cond_load, inst)) {
-            if (cond_load->aliasing() < 0) {
-              StoreInst* store = _last_store[-cond_load->aliasing()];
-              if (store) {
-                _unused[store] = false;
-              }
-              release_cond_candidates(cond_load->aliasing());
-            } else if (cond_load->aliasing() == 0) {
-              mark_stores_live();
-            } else {
-              forget_possibly_read_stores(cond_load);
-            }
-          } else if (dynamic_cast<CallInst*>(inst)) {
+          } else if (dynamic_cast<CallInst*>(inst) || *group == 0) {
             mark_stores_live();
+          } else if (*group < 0) {
+            if (StoreInst* store = _last_store[-*group]) {
+              _unused[store] = false;
+            }
+            release_cond_candidates(*group);
+          } else if (dynmatch(LoadInst, load, inst)) {
+            forget_possibly_read_stores(load);
+          } else if (dynmatch(CondLoadInst, load, inst)) {
+            forget_possibly_read_stores(load);
           }
         }
 
