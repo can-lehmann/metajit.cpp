@@ -289,6 +289,7 @@ namespace metajit {
       std::unordered_map<Block*, BlockData> _blocks;
       std::unordered_map<NamedValue*, ValueState> _values;
       size_t _freeze_counter = 0;
+      z3::expr_vector _resize_x_choices;
 
     public:
       ValueState emit(Value* value) {
@@ -317,12 +318,17 @@ namespace metajit {
       }
 
     private:
-      z3::expr resize(z3::expr value, size_t new_width, bool is_signed) {
+      z3::expr resize(z3::expr value, size_t new_width, bool is_signed, bool unspecified) {
         size_t old_width = value.get_sort().bv_size();
         if (new_width == old_width) {
           return value;
         } else if (new_width < old_width) {
           return value.extract(new_width - 1, 0);
+        } else if (unspecified) {
+          z3::sort sort = _context.bv_sort(new_width - old_width);
+          z3::expr high(_context, Z3_mk_fresh_const(_context, "resize_x", sort));
+          _resize_x_choices.push_back(high);
+          return z3::concat(high, value);
         } else {
           if (is_signed) {
             return z3::sext(value, new_width - old_width);
@@ -332,8 +338,8 @@ namespace metajit {
         }
       }
 
-      ValueState resize(ValueState value, Type to_type, bool is_signed) {
-        ValueState result(to_type, resize(value.value(), type_width(to_type), is_signed));
+      ValueState resize(ValueState value, Type to_type, bool is_signed, bool unspecified = false) {
+        ValueState result(to_type, resize(value.value(), type_width(to_type), is_signed, unspecified));
         if (value.has_provenance()) {
           result.set_provenance(value.provenance());
         }
@@ -458,7 +464,7 @@ namespace metajit {
           result.set_poison(input_poison(inst));
           return result;
         } else if (dynmatch(ResizeXInst, resize_x, inst)) {
-          ValueState result = resize(emit(resize_x->arg(0)), resize_x->type(), false);
+          ValueState result = resize(emit(resize_x->arg(0)), resize_x->type(), false, true);
           result.set_poison(input_poison(inst));
           return result;
         } else if (dynmatch(FloatToIntSInst, float_to_int, inst)) {
@@ -627,13 +633,18 @@ namespace metajit {
         return memory_state(nullptr);
       }
 
+      const z3::expr_vector& resize_x_choices() const {
+        return _resize_x_choices;
+      }
+
       Z3CodeGen(Section* section,
                 z3::context& context,
                 std::vector<ValueState> entry_args,
                 MemoryState entry_memory_state):
           Pass<Z3CodeGen>(section),
           _section(section),
-          _context(context) {
+          _context(context),
+          _resize_x_choices(context) {
         
         for (Block* block : *section) {
           _blocks.emplace(block, BlockData(context, block));
@@ -828,7 +839,11 @@ namespace metajit {
           !before_val.is_poison() &&
           (after_val.is_poison() || before_val.value() != after_val.value()));
       }
-      solver.add((!before_cg.has_ub() && counterexample).simplify());
+      counterexample = !before_cg.has_ub() && counterexample;
+      if (!before_cg.resize_x_choices().empty()) {
+        counterexample = z3::forall(before_cg.resize_x_choices(), counterexample);
+      }
+      solver.add(counterexample.simplify());
 
       z3::check_result result = solver.check();
       if (result == z3::sat) {
@@ -855,8 +870,6 @@ namespace metajit {
                  << " (poison=" << model.eval(after_val.is_poison(), true) << ")\n";
         }
         throw std::runtime_error(stream.str());
-      } else if (result == z3::unknown) {
-        // Timeout or resource limit reached — skip this check
       } else if (result != z3::unsat) {
         throw std::runtime_error("check_tv_refinement: Z3 failed to determine satisfiability");
       }
