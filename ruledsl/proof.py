@@ -84,6 +84,7 @@ class Prover:
         self.known_bits = {}
         self.select_condition = None
         self.shift_counts = []
+        self.divisor = None
         self.before = self.pattern(checked.rule.pattern, introduce=True)
         self.used_mask = None
         if checked.used_bits_binding is not None:
@@ -125,12 +126,12 @@ class Prover:
 
     def query(self, node, *conditions, splits=()):
         if splits:
-            outside = z3.Or(*(z3.UGT(term, limit - 1) for term, limit in splits))
+            outside = z3.Or(*(z3.And(*(term != i for i in values)) for term, values in splits))
             if self.query(node, outside, *conditions) == z3.sat:
                 return z3.sat
             condition = z3.And(*conditions)
-            cases = [[(term, z3.BitVecVal(i, term.size())) for i in range(limit)]
-                     for term, limit in splits]
+            cases = [[(term, z3.BitVecVal(i, term.size())) for i in values]
+                     for term, values in splits]
             for bindings in product(*cases):
                 specialized = z3.simplify(z3.substitute(condition, *bindings))
                 if z3.is_false(specialized):
@@ -160,6 +161,8 @@ class Prover:
                 bits = z3.If(bits, z3.BitVecVal(1, 1), z3.BitVecVal(0, 1))
             return Value(bits, z3.BoolVal(False), self.type_of(node))
         args = [self.pattern(arg, introduce) for arg in node.args]
+        if introduce and node.name == "DivU":
+            self.divisor = args[1].bits
         if introduce and node.name == "Select" and self.select_condition is None:
             self.select_condition = args[0].bits
         if introduce and node.name in {"Shl", "ShrU", "ShrS", "RotL", "RotR"}:
@@ -336,9 +339,11 @@ class Prover:
         violation = z3.Or(self.after.poison, different)
         splits = ()
         if self.select_condition is not None:
-            splits = [(self.select_condition, 2)]
+            splits = [(self.select_condition, range(2))]
         elif len(self.shift_counts) >= 2:
-            splits = [(count, count.size()) for count in self.shift_counts[:2]]
+            splits = [(count, range(count.size())) for count in self.shift_counts[:2]]
+        elif self.divisor is not None:
+            splits = [(self.divisor, [1 << i for i in range(self.divisor.size())])]
         if (self.query(self.checked.rule, self.conditions, defined, self.after.ub) == z3.sat or
                 self.query(self.checked.rule, self.conditions, defined,
                            z3.Not(self.before.poison), violation, splits=splits) == z3.sat):

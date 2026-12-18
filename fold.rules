@@ -259,6 +259,12 @@ bit_reverse_shr_u_reverse: BitReverse(ShrU(BitReverse(x), y))
     => Shl(x, y)
 
 
+div_u_power_of_two: DivU(x, C)
+    check C != 0 and C & (C - 1) == 0
+    Cshift = ctz(C)
+    => ShrU(x, Cshift)
+
+
 # ModU
 
 mod_u_power_of_two: ModU(x, C)
