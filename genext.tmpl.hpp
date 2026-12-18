@@ -32,16 +32,20 @@ namespace metajit {
       void add_all_groups(Section* section) {
         for (Block* block : *section) {
           for (Inst* inst : *block) {
-            if (auto group = inst->maybe_aliasing()) {
-              dynmatch(LoadInst, load, inst);
-              dynmatch(CondLoadInst, cond_load, inst);
-              dynmatch(CallInst, call, inst);
-              if ((load && load->flags().has(LoadFlags::Pure)) ||
-                  (cond_load && cond_load->flags().has(LoadFlags::Pure)) ||
-                  (call && call->callee() != Intrinsic::write_closure)) {
-                continue;
+            if (dynmatch(LoadInst, load, inst)) {
+              if (!load->flags().has(LoadFlags::Pure)) {
+                groups.insert(load->aliasing());
               }
-              groups.insert(*group);
+            } else if (dynmatch(StoreInst, store, inst)) {
+              groups.insert(store->aliasing());
+            } else if (dynmatch(CondLoadInst, load, inst)) {
+              if (!load->flags().has(LoadFlags::Pure)) {
+                groups.insert(load->aliasing());
+              }
+            } else if (dynmatch(CondStoreInst, store, inst)) {
+              groups.insert(store->aliasing());
+            } else if (dynmatch(CallInst, call, inst); call && call->callee() == Intrinsic::write_closure) {
+              groups.insert(call->aliasing());
             }
           }
         }

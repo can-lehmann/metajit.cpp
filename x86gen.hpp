@@ -676,33 +676,49 @@ namespace metajit {
               _use_counts[(NamedValue*) arg]++;
             }
           }
+          #define find_dep(inst) \
+            void* dep = last_clobber; \
+            if (inst->aliasing() == 0) { \
+              dep = last_write; \
+            } else if (auto previous = last_store.find(inst->aliasing()); previous != last_store.end()) { \
+              dep = previous->second; \
+            } \
+            _memory_deps[inst] = dep;
 
-          auto group = inst->maybe_aliasing();
-          if (!group || dynamic_cast<CondLoadInst*>(inst)) {
-            continue;
-          }
-
-          bool is_load = dynamic_cast<LoadInst*>(inst);
-          if (is_load || dynamic_cast<StoreInst*>(inst)) {
-            if (*group == 0) {
-              _memory_deps[inst] = last_write;
-            } else if (auto previous = last_store.find(*group); previous != last_store.end()) {
-              _memory_deps[inst] = previous->second;
+          if (dynmatch(LoadInst, load, inst)) {
+            find_dep(load);
+          } else if (dynmatch(StoreInst, store, inst)) {
+            find_dep(store);
+            last_write = store;
+            if (store->aliasing() == 0) {
+              last_clobber = store;
+              last_store.clear();
             } else {
-              _memory_deps[inst] = last_clobber;
+              last_store[store->aliasing()] = store;
             }
+          } else if (dynmatch(CondStoreInst, store, inst)) {
+            _memory_deps[inst] = (void*) block;
+            last_write = store;
+            if (store->aliasing() == 0) {
+              last_clobber = store;
+              last_store.clear();
+            } else {
+              last_store[store->aliasing()] = store;
+            }
+          } else if (dynmatch(CallInst, call, inst)) {
+            _memory_deps[inst] = (void*) block;
+            last_write = call;
+            if (call->aliasing() == 0) {
+              last_clobber = call;
+              last_store.clear();
+            } else {
+              last_store[call->aliasing()] = call;
+            }
+          } else {
+            _memory_deps[inst] = nullptr;
           }
 
-          if (is_load) {
-            continue;
-          }
-          last_write = inst;
-          if (*group == 0) {
-            last_clobber = inst;
-            last_store.clear();
-          } else {
-            last_store[*group] = inst;
-          }
+          #undef find_dep
         }
       }
     }
