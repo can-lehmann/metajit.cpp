@@ -3351,12 +3351,8 @@ namespace metajit {
             } else {
               _min_exact_group = std::min(_min_exact_group, store->aliasing());
             }
-          } else if (dynmatch(CallInst, call, inst)) {
-            invalidate(call->aliasing());
-          } else if (dynmatch(CondLoadInst, load, inst)) {
-            invalidate(load->aliasing());
-          } else if (dynmatch(CondStoreInst, store, inst)) {
-            invalidate(store->aliasing());
+          } else if (auto group = inst->maybe_aliasing()) {
+            invalidate(*group);
           }
         }
       }
