@@ -289,7 +289,8 @@ namespace metajit {
       std::unordered_map<Block*, BlockData> _blocks;
       std::unordered_map<NamedValue*, ValueState> _values;
       size_t _freeze_counter = 0;
-      z3::expr_vector _resize_x_choices;
+      std::vector<z3::expr> _resize_x_choices;
+      const Z3CodeGen* _target;
 
     public:
       ValueState emit(Value* value) {
@@ -318,6 +319,18 @@ namespace metajit {
       }
 
     private:
+      z3::expr resize_x_high_bits(unsigned width) {
+        if (!_target) {
+          return z3::expr(_context, Z3_mk_fresh_const(_context, "resize_x", _context.bv_sort(width)));
+        }
+        size_t index = _resize_x_choices.size();
+        const auto& choices = _target->_resize_x_choices;
+        if (index < choices.size() && choices[index].get_sort().bv_size() == width) {
+          return choices[index];
+        }
+        return _context.bv_val(0, width);
+      }
+
       z3::expr resize(z3::expr value, size_t new_width, bool is_signed, bool unspecified) {
         size_t old_width = value.get_sort().bv_size();
         if (new_width == old_width) {
@@ -325,8 +338,7 @@ namespace metajit {
         } else if (new_width < old_width) {
           return value.extract(new_width - 1, 0);
         } else if (unspecified) {
-          z3::sort sort = _context.bv_sort(new_width - old_width);
-          z3::expr high(_context, Z3_mk_fresh_const(_context, "resize_x", sort));
+          z3::expr high = resize_x_high_bits(new_width - old_width);
           _resize_x_choices.push_back(high);
           return z3::concat(high, value);
         } else {
@@ -633,18 +645,15 @@ namespace metajit {
         return memory_state(nullptr);
       }
 
-      const z3::expr_vector& resize_x_choices() const {
-        return _resize_x_choices;
-      }
-
       Z3CodeGen(Section* section,
                 z3::context& context,
                 std::vector<ValueState> entry_args,
-                MemoryState entry_memory_state):
+                MemoryState entry_memory_state,
+                const Z3CodeGen* target = nullptr):
           Pass<Z3CodeGen>(section),
           _section(section),
           _context(context),
-          _resize_x_choices(context) {
+          _target(target) {
         
         for (Block* block : *section) {
           _blocks.emplace(block, BlockData(context, block));
@@ -816,8 +825,8 @@ namespace metajit {
         ));
       }
 
-      Z3CodeGen before_cg(before, z3_context, entry_args, before_memory);
       Z3CodeGen after_cg(after, z3_context, entry_args, after_memory);
+      Z3CodeGen before_cg(before, z3_context, entry_args, before_memory, &after_cg);
 
       z3::solver solver(z3_context);
       solver.set("timeout", (unsigned) 5000); // 5 second timeout per query
@@ -839,11 +848,7 @@ namespace metajit {
           !before_val.is_poison() &&
           (after_val.is_poison() || before_val.value() != after_val.value()));
       }
-      counterexample = !before_cg.has_ub() && counterexample;
-      if (!before_cg.resize_x_choices().empty()) {
-        counterexample = z3::forall(before_cg.resize_x_choices(), counterexample);
-      }
-      solver.add(counterexample.simplify());
+      solver.add((!before_cg.has_ub() && counterexample).simplify());
 
       z3::check_result result = solver.check();
       if (result == z3::sat) {
