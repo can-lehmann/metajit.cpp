@@ -635,6 +635,7 @@ namespace metajit {
           _section(section),
           _context(context) {
         
+        section->order_blocks(BlockOrdering::Topological);
         for (Block* block : *section) {
           _blocks.emplace(block, BlockData(context, block));
         }
