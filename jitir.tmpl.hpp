@@ -6220,6 +6220,7 @@ namespace metajit {
                 _groups[inst] = inst->name() + 1;
               }
             } else if (inst->has_side_effect() || inst->is_terminator() ||
+                       dynamic_cast<AllocaInst*>(inst) ||
                        dynamic_cast<CondLoadInst*>(inst)) {
               _groups[inst] = inst->name() + 1;
             } else {
