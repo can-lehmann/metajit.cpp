@@ -4367,6 +4367,9 @@ namespace metajit {
 
       Bits ptr_to_int(Type to) const {
         assert(type == Type::Ptr);
+        if (is_poison) {
+          return Bits::poison(to);
+        }
         return Bits::constant(to, value);
       }
 
