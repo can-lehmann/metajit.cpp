@@ -259,13 +259,33 @@ bit_reverse_shr_u_reverse: BitReverse(ShrU(BitReverse(x), y))
     => Shl(x, y)
 
 
+div_s_one: DivS(x, 1)
+    => x
+
+div_s_neg_one: DivS(x, -1)
+    => Sub(0, x)
+
+
+div_u_max: DivU(x: T, -1)
+    => ResizeU(Eq(x, -1)): T
+
 div_u_power_of_two: DivU(x, C)
     check C != 0 and C & (C - 1) == 0
     Cshift = ctz(C)
     => ShrU(x, Cshift)
 
 
+mod_s_one: ModS(x, 1)
+    => 0
+
+mod_s_neg_one: ModS(x, -1)
+    => 0
+
+
 # ModU
+
+mod_u_max: ModU(x, -1)
+    => Select(Eq(x, -1), 0, x)
 
 mod_u_power_of_two: ModU(x, C)
     SORRY_Z3_SMALL_WIDTHS

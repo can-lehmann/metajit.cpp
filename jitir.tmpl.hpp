@@ -1560,14 +1560,6 @@ namespace metajit {
 
     // Folding
 
-    Value* fold_div_s(Value* a, Value* b) {
-      return build_div_s(a, b);
-    }
-
-    Value* fold_mod_s(Value* a, Value* b) {
-      return build_mod_s(a, b);
-    }
-  
     Value* fold_not(Value* a) {
       return fold_xor(a, build_const(a->type(), type_mask(a->type())));
     }
@@ -2090,6 +2082,10 @@ namespace metajit {
 
     Value* build_mul_high_u(Value* a, Value* b) {
       return Builder::fold_mul_high_u(a, b);
+    }
+
+    Value* build_div_s(Value* a, Value* b) {
+      return Builder::fold_div_s(a, b);
     }
 
     Value* build_div_u(Value* a, Value* b) {

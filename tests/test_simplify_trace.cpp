@@ -842,8 +842,8 @@ b0(%0: Ptr):
   %4 = ShrU 1:Int64, 64:Int64
   %5 = ShrU 1:Int64, 64:Int64
   %6 = ShrS 1:Int64, 64:Int64
-  %7 = Freeze %1
-  %8 = Freeze %2
+  %7 = Freeze 9223372036854775808:Int64
+  %8 = Freeze 0:Int64
   %9 = Freeze %3
   %10 = Freeze %4
   %11 = Freeze %5
