@@ -1390,10 +1390,6 @@ namespace metajit {
       _builder.move_to_end(_blocks.at(block));
       queue.run();
 
-      if (block->name() == 0) {
-        queue.save_dot("action_queue.dot");
-      }
-
       Inst* inst = block->terminator();
       assert(inst);
       if (dynmatch(BranchInst, branch, inst)) {
