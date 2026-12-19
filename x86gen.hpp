@@ -1107,6 +1107,9 @@ namespace metajit {
     void isel(Inst* inst, Block* block) {
       if (dynmatch(FreezeInst, freeze, inst)) {
         move(vreg(inst), vreg(freeze->arg(0)));
+        if (freeze->type() == Type::Bool) {
+          _builder.and32_imm(vreg(inst), uint64_t(1));
+        }
       } else if (dynmatch(PromoteInst, promote, inst)) {
         move(vreg(inst), vreg(promote->arg(0)));
       } else if (dynmatch(AssumeConstInst, assume_const, inst)) {
