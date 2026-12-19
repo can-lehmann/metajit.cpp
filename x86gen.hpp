@@ -2891,6 +2891,15 @@ namespace metajit {
 
       memory_deps();
       with_timer(isel, isel());
+      if (_blocks[0]->loop()) {
+        X86Block* prologue = _builder.build_block();
+        _builder.move_to_begin(prologue);
+        _builder.jmp(_blocks[0]);
+        _blocks.insert(_blocks.begin(), prologue);
+        for (size_t it = 0; it < _blocks.size(); it++) {
+          _blocks[it]->set_name(it);
+        }
+      }
       _builder.move_to_begin(_blocks[0]);
       for (Arg* arg : _section->entry()->args()) {
         Reg input = _input_vregs.at(arg->index());
