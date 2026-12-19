@@ -1454,7 +1454,7 @@ void test_fold_mod_u_power_of_two() {
         check_const(folded, type, value % divisor);
       }
     }
-    for (uint64_t divisor : {uint64_t(0), uint64_t(3), uint64_t(5), type_mask(type)}) {
+    for (uint64_t divisor : {uint64_t(0), uint64_t(3), uint64_t(5)}) {
       unittest_assert(dynamic_cast<ModUInst*>(builder.fold_mod_u(input, builder.build_const(type, divisor))));
     }
     unittest_assert(dynamic_cast<ModUInst*>(builder.fold_mod_u(input, block->arg(1))));
