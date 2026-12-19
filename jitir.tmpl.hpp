@@ -3375,27 +3375,8 @@ namespace metajit {
   class DeadStoreElim: public Pass<DeadStoreElim> {
   private:
     NameMap<bool> _unused;
-    ExpandingVector<StoreInst*> _last_store;
+    ExpandingVector<size_t> _overwritten_bytes;
     std::unordered_map<AliasingGroup, std::vector<StoreInst*>> _overwrite_candidates;
-    std::unordered_map<AliasingGroup, std::vector<CondStoreInst*>> _cond_candidates;
-
-    void release_cond_candidates(AliasingGroup aliasing) {
-      auto it = _cond_candidates.find(aliasing);
-      if (it == _cond_candidates.end()) return;
-      for (CondStoreInst* store : it->second) {
-        _unused[store] = false;
-      }
-      _cond_candidates.erase(it);
-    }
-
-    void release_all_cond_candidates() {
-      for (auto& [aliasing, stores] : _cond_candidates) {
-        for (CondStoreInst* store : stores) {
-          _unused[store] = false;
-        }
-      }
-      _cond_candidates.clear();
-    }
 
     static bool same_store_location(StoreInst* a, StoreInst* b) {
       return a->ptr() == b->ptr() &&
@@ -3405,10 +3386,9 @@ namespace metajit {
 
     void record_overwrite(StoreInst* store) {
       auto& candidates = _overwrite_candidates[store->aliasing()];
-      for (StoreInst*& earlier : candidates) {
-        if (same_store_location(earlier, store)) {
-          _unused[earlier] = true;
-          earlier = store;
+      for (StoreInst* later : candidates) {
+        if (same_store_location(later, store)) {
+          _unused[store] = true;
           return;
         }
       }
@@ -3425,63 +3405,47 @@ namespace metajit {
       candidates.erase(removed, candidates.end());
     }
 
-    void mark_stores_live() {
+    void clear_overwrites() {
       _overwrite_candidates.clear();
-      release_all_cond_candidates();
-      for (StoreInst*& store : _last_store) {
-        if (store) {
-          _unused[store] = false;
-          store = nullptr;
-        }
+      std::fill(_overwritten_bytes.begin(), _overwritten_bytes.end(), 0);
+    }
+
+    template <class LoadT>
+    void record_read(LoadT* load) {
+      if (load->aliasing() < 0) {
+        _overwritten_bytes[-load->aliasing()] = 0;
+      } else if (load->aliasing() == 0) {
+        clear_overwrites();
+      } else {
+        forget_possibly_read_stores(load);
       }
     }
   public:
     DeadStoreElim(Section* section): Pass(section), _unused(section) {
       for (Block* block : *section) {
-        for (Inst* inst : *block) {
+        clear_overwrites();
+        for (Inst* inst : block->rev_range()) {
           if (dynmatch(StoreInst, store, inst)) {
             if (store->aliasing() < 0) {
-              _last_store[-store->aliasing()] = store;
-              _unused[store] = true;
-              _cond_candidates.erase(store->aliasing());
+              size_t& overwritten = _overwritten_bytes[-store->aliasing()];
+              size_t size = type_size(store->value()->type());
+              _unused[store] = size <= overwritten;
+              overwritten = std::max(overwritten, size);
             } else if (store->aliasing() > 0) {
               record_overwrite(store);
             }
-          } else if (dynmatch(CondStoreInst, cond_store, inst)) {
-            if (cond_store->aliasing() < 0 && !cond_store->is_volatile()) {
-              _unused[cond_store] = true;
-              _cond_candidates[cond_store->aliasing()].push_back(cond_store);
+          } else if (dynmatch(CondStoreInst, store, inst)) {
+            if (store->aliasing() < 0) {
+              _unused[store] = type_size(store->value()->type()) <= _overwritten_bytes[-store->aliasing()];
             }
           } else if (dynmatch(LoadInst, load, inst)) {
-            if (load->aliasing() < 0) {
-              StoreInst* store = _last_store[-load->aliasing()];
-              if (store) {
-                _unused[store] = false;
-              }
-              release_cond_candidates(load->aliasing());
-            } else if (load->aliasing() == 0) {
-              mark_stores_live();
-            } else {
-              forget_possibly_read_stores(load);
-            }
-          } else if (dynmatch(CondLoadInst, cond_load, inst)) {
-            if (cond_load->aliasing() < 0) {
-              StoreInst* store = _last_store[-cond_load->aliasing()];
-              if (store) {
-                _unused[store] = false;
-              }
-              release_cond_candidates(cond_load->aliasing());
-            } else if (cond_load->aliasing() == 0) {
-              mark_stores_live();
-            } else {
-              forget_possibly_read_stores(cond_load);
-            }
+            record_read(load);
+          } else if (dynmatch(CondLoadInst, load, inst)) {
+            record_read(load);
           } else if (dynamic_cast<CallInst*>(inst)) {
-            mark_stores_live();
+            clear_overwrites();
           }
         }
-
-        mark_stores_live();
 
         block->filter_inplace([&](Inst* inst) {
           return !_unused[inst] || inst->is_volatile();
