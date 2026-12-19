@@ -1808,7 +1808,7 @@ namespace metajit {
           move(vreg(call), ret_reg);
         }
 
-        _stack_offset_alloc.require_call_alignment();
+        _stack_offset_alloc.require_alignment(16);
       } else if (dynmatch(BranchInst, branch, inst)) {
         if (branch->arg(0)->is_inst()) {
           Inst* pred_inst = (Inst*) branch->arg(0);
@@ -1954,35 +1954,29 @@ namespace metajit {
     private:
       size_t _max_offset = 0;
       std::vector<size_t> _returned_offsets;
-      bool _needs_call_alignment = false;
+      size_t _alignment = 8;
 
-      size_t align_pad(size_t value, size_t align) const {
-        size_t delta = value % align;
-        return delta ? align - delta : 0;
+      static size_t align_up(size_t value, size_t alignment) {
+        return (value + alignment - 1) & -alignment;
       }
     public:
       StackOffsetAlloc() {}
 
-      size_t max_offset() const {
-        return _max_offset;
-      }
-
-      void require_call_alignment() {
-        _needs_call_alignment = true;
+      void require_alignment(size_t alignment) {
+        if (alignment == 0 || alignment > 16 || (alignment & (alignment - 1)) != 0) {
+          throw_error(std::runtime_error, "Unsupported x86 stack alignment: " << alignment);
+        }
+        _alignment = std::max(_alignment, alignment);
       }
 
       size_t frame_size() const {
-        size_t size = _max_offset + align_pad(_max_offset, 8);
-        if (_needs_call_alignment && (size % 16) != 8) {
-          size += 8;
-        }
-        return size;
+        return align_up(_max_offset + 8, _alignment) - 8;
       }
 
       size_t alloc() {
         if (_returned_offsets.empty()) {
-          size_t offset = _max_offset;
-          _max_offset += 8;
+          size_t offset = align_up(_max_offset, 8);
+          _max_offset = offset + 8;
           return offset;
         } else {
           size_t offset = _returned_offsets.back();
@@ -1993,10 +1987,9 @@ namespace metajit {
 
       size_t alloc_bytes(size_t size, size_t alignment = 8) {
         assert(size > 0);
-        assert(alignment > 0);
-        size_t padding = align_pad(_max_offset, alignment);
-        size_t offset = _max_offset + padding;
-        _max_offset += padding + size;
+        require_alignment(alignment);
+        size_t offset = align_up(_max_offset, alignment);
+        _max_offset = offset + size;
         return offset;
       }
 
