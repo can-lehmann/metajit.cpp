@@ -3379,11 +3379,13 @@ namespace metajit {
     std::unordered_map<AliasingGroup, std::vector<StoreInst*>> _overwrite_candidates;
     std::unordered_map<AliasingGroup, std::vector<CondStoreInst*>> _cond_candidates;
 
-    void release_cond_candidates(AliasingGroup aliasing) {
+    void release_cond_candidates(AliasingGroup aliasing, size_t overwritten = 0) {
       auto it = _cond_candidates.find(aliasing);
-      if (it == _cond_candidates.end()) return;
+      if (it == _cond_candidates.end()) {
+        return;
+      }
       for (CondStoreInst* store : it->second) {
-        _unused[store] = false;
+        _unused[store] = type_size(store->value()->type()) <= overwritten;
       }
       _cond_candidates.erase(it);
     }
@@ -3441,9 +3443,14 @@ namespace metajit {
         for (Inst* inst : *block) {
           if (dynmatch(StoreInst, store, inst)) {
             if (store->aliasing() < 0) {
-              _last_store[-store->aliasing()] = store;
+              size_t size = type_size(store->value()->type());
+              StoreInst*& previous = _last_store[-store->aliasing()];
+              if (previous && type_size(previous->value()->type()) > size) {
+                _unused[previous] = false;
+              }
+              previous = store;
               _unused[store] = true;
-              _cond_candidates.erase(store->aliasing());
+              release_cond_candidates(store->aliasing(), size);
             } else if (store->aliasing() > 0) {
               record_overwrite(store);
             }
