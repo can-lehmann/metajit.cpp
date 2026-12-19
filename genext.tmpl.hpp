@@ -923,6 +923,7 @@ namespace metajit {
       } else {
         if (inst->has_side_effect() ||
             inst->is_terminator() ||
+            dynamic_cast<AllocaInst*>(inst) ||
             dynamic_cast<CondLoadInst*>(inst) ||
             dynamic_cast<CommentInst*>(inst) ||
             dynamic_cast<MetadataInst*>(inst)) {
