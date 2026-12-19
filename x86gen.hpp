@@ -1962,16 +1962,14 @@ namespace metajit {
     public:
       StackOffsetAlloc() {}
 
-      size_t alignment() const {
-        return _alignment;
-      }
-
       void require_alignment(size_t alignment) {
-        assert(alignment && (alignment & (alignment - 1)) == 0);
+        if (alignment == 0 || alignment > 16 || (alignment & (alignment - 1)) != 0) {
+          throw_error(std::runtime_error, "Unsupported x86 stack alignment: " << alignment);
+        }
         _alignment = std::max(_alignment, alignment);
       }
 
-      size_t fixed_frame_size() const {
+      size_t frame_size() const {
         return align_up(_max_offset + 8, _alignment) - 8;
       }
 
@@ -2831,49 +2829,23 @@ namespace metajit {
       }
     }
 
-    template <class Fn>
-    void insert_epilogue(const Fn& emit) {
+    void insert_stack_frame() {
+      size_t stack_frame_size = _stack_offset_alloc.frame_size();
+      if (stack_frame_size == 0) {
+        return;
+      }
+
+      _builder.move_to_begin(_blocks[0]);
+      _builder.sub64_imm(Reg::X86_RSP(), (uint64_t) stack_frame_size);
+
       for (X86Block* block : _blocks) {
         for (X86Inst* inst : *block) {
           if (inst->kind() == X86Inst::Kind::Ret || inst->kind() == X86Inst::Kind::TailJump) {
             _builder.move_before(block, inst);
-            emit();
+            _builder.add64_imm(Reg::X86_RSP(), (uint64_t) stack_frame_size);
           }
         }
       }
-    }
-
-    void insert_stack_frame(const std::vector<Reg>& input_pregs) {
-      Reg rsp = Reg::X86_RSP();
-      _builder.move_to_begin(_blocks[0]);
-      size_t alignment = _stack_offset_alloc.alignment();
-      if (alignment <= 16) {
-        size_t size = _stack_offset_alloc.fixed_frame_size();
-        if (size != 0) {
-          _builder.sub64_imm(rsp, size);
-          insert_epilogue([&]() { _builder.add64_imm(rsp, size); });
-        }
-        return;
-      }
-
-      Reg scratch = Reg::X86_R11();
-      bool preserve = std::find(input_pregs.begin(), input_pregs.end(), scratch) != input_pregs.end();
-      if (preserve) {
-        _builder.sub64_imm(rsp, uint64_t(8));
-        _builder.mov64_mem(X86Inst::Mem(rsp), scratch);
-        _builder.lea64(scratch, X86Inst::Mem(rsp, 8));
-      } else {
-        _builder.mov64(scratch, rsp);
-      }
-      size_t offset = _stack_offset_alloc.alloc_bytes(8);
-      X86Inst::Mem saved_rsp(rsp, offset);
-      _builder.sub64_imm(rsp, offset + 8);
-      _builder.and64_imm(rsp, -alignment);
-      _builder.mov64_mem(saved_rsp, scratch);
-      if (preserve) {
-        _builder.mov64(scratch, X86Inst::Mem(scratch, -8));
-      }
-      insert_epilogue([&]() { _builder.mov64(rsp, saved_rsp); });
     }
 
     void run(const std::vector<Reg>& input_pregs) {
@@ -2940,7 +2912,7 @@ namespace metajit {
         with_timer(regalloc, graph_coloring_regalloc());
       }
 
-      insert_stack_frame(input_pregs);
+      insert_stack_frame();
       with_timer(peephole, peephole());
 
       #ifdef METAJIT_STATS
