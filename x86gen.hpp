@@ -1956,9 +1956,8 @@ namespace metajit {
       std::vector<size_t> _returned_offsets;
       size_t _alignment = 8;
 
-      size_t align_pad(size_t value, size_t align) const {
-        size_t delta = value % align;
-        return delta ? align - delta : 0;
+      static size_t align_up(size_t value, size_t alignment) {
+        return (value + alignment - 1) & -alignment;
       }
     public:
       StackOffsetAlloc() {}
@@ -1972,11 +1971,8 @@ namespace metajit {
         _alignment = std::max(_alignment, alignment);
       }
 
-      size_t frame_size() const {
-        if (_alignment > 16) {
-          return _max_offset + align_pad(_max_offset, 8) + 8;
-        }
-        return _max_offset + align_pad(_max_offset + 8, _alignment);
+      size_t fixed_frame_size() const {
+        return align_up(_max_offset + 8, _alignment) - 8;
       }
 
       size_t alloc() {
@@ -1994,9 +1990,8 @@ namespace metajit {
       size_t alloc_bytes(size_t size, size_t alignment = 8) {
         assert(size > 0);
         require_alignment(alignment);
-        size_t padding = align_pad(_max_offset, alignment);
-        size_t offset = _max_offset + padding;
-        _max_offset += padding + size;
+        size_t offset = align_up(_max_offset, alignment);
+        _max_offset = offset + size;
         return offset;
       }
 
@@ -2836,48 +2831,49 @@ namespace metajit {
       }
     }
 
-    void insert_stack_frame(const std::vector<Reg>& input_pregs) {
-      size_t stack_frame_size = _stack_offset_alloc.frame_size();
-      if (stack_frame_size == 0) {
-        return;
-      }
-
-      _builder.move_to_begin(_blocks[0]);
-      Reg rsp = Reg::X86_RSP();
-      size_t alignment = _stack_offset_alloc.alignment();
-      X86Inst::Mem saved_rsp(rsp, stack_frame_size - 8);
-      if (alignment > 16) {
-        Reg scratch = Reg::X86_R11();
-        bool preserve = std::find(input_pregs.begin(), input_pregs.end(), scratch) != input_pregs.end();
-        if (preserve) {
-          _builder.sub64_imm(rsp, uint64_t(8));
-          _builder.mov64_mem(X86Inst::Mem(rsp), scratch);
-          _builder.lea64(scratch, X86Inst::Mem(rsp, 8));
-        } else {
-          _builder.mov64(scratch, rsp);
-        }
-        _builder.sub64_imm(rsp, stack_frame_size);
-        _builder.and64_imm(rsp, -alignment);
-        _builder.mov64_mem(saved_rsp, scratch);
-        if (preserve) {
-          _builder.mov64(scratch, X86Inst::Mem(scratch, -8));
-        }
-      } else {
-        _builder.sub64_imm(rsp, stack_frame_size);
-      }
-
+    template <class Fn>
+    void insert_epilogue(const Fn& emit) {
       for (X86Block* block : _blocks) {
         for (X86Inst* inst : *block) {
           if (inst->kind() == X86Inst::Kind::Ret || inst->kind() == X86Inst::Kind::TailJump) {
             _builder.move_before(block, inst);
-            if (alignment > 16) {
-              _builder.mov64(rsp, saved_rsp);
-            } else {
-              _builder.add64_imm(rsp, stack_frame_size);
-            }
+            emit();
           }
         }
       }
+    }
+
+    void insert_stack_frame(const std::vector<Reg>& input_pregs) {
+      Reg rsp = Reg::X86_RSP();
+      _builder.move_to_begin(_blocks[0]);
+      size_t alignment = _stack_offset_alloc.alignment();
+      if (alignment <= 16) {
+        size_t size = _stack_offset_alloc.fixed_frame_size();
+        if (size != 0) {
+          _builder.sub64_imm(rsp, size);
+          insert_epilogue([&]() { _builder.add64_imm(rsp, size); });
+        }
+        return;
+      }
+
+      Reg scratch = Reg::X86_R11();
+      bool preserve = std::find(input_pregs.begin(), input_pregs.end(), scratch) != input_pregs.end();
+      if (preserve) {
+        _builder.sub64_imm(rsp, uint64_t(8));
+        _builder.mov64_mem(X86Inst::Mem(rsp), scratch);
+        _builder.lea64(scratch, X86Inst::Mem(rsp, 8));
+      } else {
+        _builder.mov64(scratch, rsp);
+      }
+      size_t offset = _stack_offset_alloc.alloc_bytes(8);
+      X86Inst::Mem saved_rsp(rsp, offset);
+      _builder.sub64_imm(rsp, offset + 8);
+      _builder.and64_imm(rsp, -alignment);
+      _builder.mov64_mem(saved_rsp, scratch);
+      if (preserve) {
+        _builder.mov64(scratch, X86Inst::Mem(scratch, -8));
+      }
+      insert_epilogue([&]() { _builder.mov64(rsp, saved_rsp); });
     }
 
     void run(const std::vector<Reg>& input_pregs) {
