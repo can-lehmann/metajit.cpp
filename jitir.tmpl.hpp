@@ -7189,17 +7189,11 @@ namespace metajit {
   }
 
   bool Section::verify(std::ostream& errors) {
-    autoname();
-
-    std::optional<DominatorTree> dt;
-    if (_ordering >= BlockOrdering::Dominator) {
-      dt.emplace(this);
-    }
-
-    std::set<Value*> defined;
+    DominatorTree dt(this);
+    std::unordered_map<Value*, Block*> defined;
     for (Block* block : *this) {
-      if (dt) {
-        Block* idom = dt->idom(block);
+      Block* idom = dt.idom(block);
+      if (_ordering >= BlockOrdering::Dominator) {
         if (idom && idom != block && idom->name() >= block->name()) {
           errors << "Block ";
           block->write_arg(errors);
@@ -7211,7 +7205,7 @@ namespace metajit {
 
         if (_ordering >= BlockOrdering::Natural) {
           for (Block* succ : block->successors()) {
-            bool is_backedge = dt->dominates(succ, block);
+            bool is_backedge = dt.dominates(succ, block);
             if (!is_backedge && block->name() >= succ->name()) {
               errors << "Block ";
               block->write_arg(errors);
@@ -7232,7 +7226,7 @@ namespace metajit {
       }
 
       for (Arg* arg : block->args()) {
-        defined.insert(arg);
+        defined.emplace(arg, block);
       }
 
       bool seen_terminator = false;
@@ -7261,12 +7255,23 @@ namespace metajit {
             return true;
           }
 
-          if (arg->is_named() &&
-              defined.find(arg) == defined.end()) {
+          if (!arg->is_named()) {
+            continue;
+          }
+          auto def = defined.find(arg);
+          if (def == defined.end()) {
             errors << "Instruction ";
             inst->write_arg(errors);
             errors << " uses undefined value ";
             arg->write_arg(errors);
+            errors << "\n";
+            return true;
+          }
+          if (idom && !dt.dominates(def->second, block)) {
+            errors << "Definition of ";
+            arg->write_arg(errors);
+            errors << " does not dominate instruction ";
+            inst->write_arg(errors);
             errors << "\n";
             return true;
           }
@@ -7333,7 +7338,7 @@ namespace metajit {
           seen_terminator = true;
         }
 
-        defined.insert(inst);
+        defined.emplace(inst, block);
       }
 
       if (!block->terminator()) {
