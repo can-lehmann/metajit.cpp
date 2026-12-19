@@ -2008,6 +2008,16 @@ namespace metajit {
 
     Chain* _chain = nullptr;
 
+    Value* exact_value(AliasingGroup aliasing, Type type) {
+      if (Value* value = _exact_memory[-aliasing]; value && value->type() == type) {
+        return value;
+      }
+      if (LoadInst* load = _exact_loads[-aliasing]; load && load->type() == type) {
+        return load;
+      }
+      return nullptr;
+    }
+
     void invalidate_memory_state() {
       _valid_loads.clear();
       _memory.clear();
@@ -2173,11 +2183,8 @@ namespace metajit {
       }
 
       if (aliasing < 0) {
-        if (Value* value = _exact_memory[-aliasing]) {
+        if (Value* value = exact_value(aliasing, type)) {
           return value;
-        }
-        if (LoadInst* load = _exact_loads[-aliasing]) {
-          return load;
         }
 
         LoadInst* load = Builder::build_load(ptr, type, flags, aliasing, offset);
@@ -2286,15 +2293,8 @@ namespace metajit {
       }
 
       if (aliasing < 0) {
-        if (Value* value = _exact_memory[-aliasing]) {
-          if (value->type() == type) {
-            return value;
-          }
-        }
-        if (LoadInst* load = _exact_loads[-aliasing]) {
-          if (load->type() == type) {
-            return load;
-          }
+        if (Value* value = exact_value(aliasing, type)) {
+          return value;
         }
       } else {
         if (Value* value = _memory[aliasing].load(ptr, offset, type)) {
