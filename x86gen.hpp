@@ -1808,7 +1808,7 @@ namespace metajit {
           move(vreg(call), ret_reg);
         }
 
-        _stack_offset_alloc.require_call_alignment();
+        _stack_offset_alloc.require_alignment(16);
       } else if (dynmatch(BranchInst, branch, inst)) {
         if (branch->arg(0)->is_inst()) {
           Inst* pred_inst = (Inst*) branch->arg(0);
@@ -1954,7 +1954,7 @@ namespace metajit {
     private:
       size_t _max_offset = 0;
       std::vector<size_t> _returned_offsets;
-      bool _needs_call_alignment = false;
+      size_t _alignment = 8;
 
       size_t align_pad(size_t value, size_t align) const {
         size_t delta = value % align;
@@ -1963,20 +1963,20 @@ namespace metajit {
     public:
       StackOffsetAlloc() {}
 
-      size_t max_offset() const {
-        return _max_offset;
+      size_t alignment() const {
+        return _alignment;
       }
 
-      void require_call_alignment() {
-        _needs_call_alignment = true;
+      void require_alignment(size_t alignment) {
+        assert(alignment && (alignment & (alignment - 1)) == 0);
+        _alignment = std::max(_alignment, alignment);
       }
 
       size_t frame_size() const {
-        size_t size = _max_offset + align_pad(_max_offset, 8);
-        if (_needs_call_alignment && (size % 16) != 8) {
-          size += 8;
+        if (_alignment > 16) {
+          return _max_offset + align_pad(_max_offset, 8) + 8;
         }
-        return size;
+        return _max_offset + align_pad(_max_offset + 8, _alignment);
       }
 
       size_t alloc() {
@@ -1993,7 +1993,7 @@ namespace metajit {
 
       size_t alloc_bytes(size_t size, size_t alignment = 8) {
         assert(size > 0);
-        assert(alignment > 0);
+        require_alignment(alignment);
         size_t padding = align_pad(_max_offset, alignment);
         size_t offset = _max_offset + padding;
         _max_offset += padding + size;
@@ -2836,20 +2836,45 @@ namespace metajit {
       }
     }
 
-    void insert_stack_frame() {
+    void insert_stack_frame(const std::vector<Reg>& input_pregs) {
       size_t stack_frame_size = _stack_offset_alloc.frame_size();
       if (stack_frame_size == 0) {
         return;
       }
 
       _builder.move_to_begin(_blocks[0]);
-      _builder.sub64_imm(Reg::X86_RSP(), (uint64_t) stack_frame_size);
+      Reg rsp = Reg::X86_RSP();
+      size_t alignment = _stack_offset_alloc.alignment();
+      X86Inst::Mem saved_rsp(rsp, stack_frame_size - 8);
+      if (alignment > 16) {
+        Reg scratch = Reg::X86_R11();
+        bool preserve = std::find(input_pregs.begin(), input_pregs.end(), scratch) != input_pregs.end();
+        if (preserve) {
+          _builder.sub64_imm(rsp, uint64_t(8));
+          _builder.mov64_mem(X86Inst::Mem(rsp), scratch);
+          _builder.lea64(scratch, X86Inst::Mem(rsp, 8));
+        } else {
+          _builder.mov64(scratch, rsp);
+        }
+        _builder.sub64_imm(rsp, stack_frame_size);
+        _builder.and64_imm(rsp, -alignment);
+        _builder.mov64_mem(saved_rsp, scratch);
+        if (preserve) {
+          _builder.mov64(scratch, X86Inst::Mem(scratch, -8));
+        }
+      } else {
+        _builder.sub64_imm(rsp, stack_frame_size);
+      }
 
       for (X86Block* block : _blocks) {
         for (X86Inst* inst : *block) {
           if (inst->kind() == X86Inst::Kind::Ret || inst->kind() == X86Inst::Kind::TailJump) {
             _builder.move_before(block, inst);
-            _builder.add64_imm(Reg::X86_RSP(), (uint64_t) stack_frame_size);
+            if (alignment > 16) {
+              _builder.mov64(rsp, saved_rsp);
+            } else {
+              _builder.add64_imm(rsp, stack_frame_size);
+            }
           }
         }
       }
@@ -2919,7 +2944,7 @@ namespace metajit {
         with_timer(regalloc, graph_coloring_regalloc());
       }
 
-      insert_stack_frame();
+      insert_stack_frame(input_pregs);
       with_timer(peephole, peephole());
 
       #ifdef METAJIT_STATS
