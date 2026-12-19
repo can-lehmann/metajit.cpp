@@ -1975,8 +1975,8 @@ namespace metajit {
 
       size_t alloc() {
         if (_returned_offsets.empty()) {
-          size_t offset = _max_offset;
-          _max_offset += 8;
+          size_t offset = align_up(_max_offset, 8);
+          _max_offset = offset + 8;
           return offset;
         } else {
           size_t offset = _returned_offsets.back();
