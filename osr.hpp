@@ -49,18 +49,22 @@ namespace metajit {
 
   struct OsrTransfer {
     const uint8_t* target = nullptr;
-    const uint8_t* image = nullptr;
+    const uint8_t* comp = nullptr;
     uint64_t frame_size = 0;
+    uint8_t* buffer = nullptr;
   };
 
   [[gnu::naked]] [[clang::preserve_none]] inline void osr_enter(uint8_t* transfer) {
     asm volatile(
-      "movq 8(%%r12), %%rsi\n"
-      "movq 16(%%r12), %%rcx\n"
       "movq 0(%%r12), %%rax\n"
+      "movq 8(%%r12), %%rdx\n"
+      "movq 16(%%r12), %%rcx\n"
+      "movq 24(%%r12), %%r13\n"
       "subq %%rcx, %%rsp\n"
-      "movq %%rsp, %%rdi\n"
-      "rep movsb\n"
+      "pushq %%rax\n"
+      "leaq 8(%%rsp), %%r12\n"
+      "callq *%%rdx\n"
+      "popq %%rax\n"
       "jmpq *%%rax\n"
       ::: "memory"
     );
@@ -75,15 +79,17 @@ namespace metajit {
       std::vector<NamedValue*> live;
       std::vector<size_t> slots;
       std::vector<Inst*> recipe;
+      const uint8_t* comp = nullptr;
     };
   private:
     const uint8_t* _code = nullptr;
     size_t _frame_size = 0;
+    Section* _section = nullptr;
     std::vector<Plan> _plans;
-    Interpreter _interp;
-    std::vector<uint8_t> _image;
+    CodeHeap _heap;
     OsrTransfer _transfer;
     std::atomic<uint64_t> _resumes{0};
+    std::atomic<uint64_t> _compiles{0};
 
     inline static OsrResume* _instance = nullptr;
 
@@ -109,22 +115,58 @@ namespace metajit {
       recipe.push_back(inst);
     }
 
-    void prepare(uint8_t* buffer, Plan& plan) {
-      _resumes.fetch_add(1, std::memory_order_relaxed);
+    const uint8_t* compile(Plan& plan) {
+      _compiles.fetch_add(1, std::memory_order_relaxed);
+      Context context;
+      Allocator allocator;
+      Section section(context, allocator);
+      Builder builder(&section);
+      builder.move_to_end(builder.build_block({Type::Ptr, Type::Ptr}));
+      Value* frame = builder.entry_arg(0);
+      Value* buffer = builder.entry_arg(1);
+      NameMap<Value*> values(_section);
+      BlockMap<Block*> blocks(_section);
       for (const ReentryClosures::Capture& capture : plan.captures) {
-        _interp.set(capture.value, Interpreter::Bits::load(buffer + capture.offset, capture.value->type()));
+        values[capture.value] = builder.build_load(
+          buffer,
+          capture.value->type(),
+          LoadFlags::None,
+          AliasingGroup(0),
+          capture.offset
+        );
       }
       for (Inst* inst : plan.recipe) {
-        _interp.execute(inst);
+        values[inst] = Clone::clone(inst, builder, blocks, values);
       }
       for (size_t it = 0; it < plan.live.size(); it++) {
-        Interpreter::Bits bits = _interp.get(plan.live[it]);
-        uint64_t raw = bits.is_poison ? 0 : bits.value;
-        std::memcpy(_image.data() + plan.slots[it], &raw, sizeof(raw));
+        Value* value = values.at(plan.live[it]);
+        if (value->type() == Type::Ptr) {
+          value = builder.build_ptr_to_int(value, Type::Int64);
+        } else if (is_int_or_bool(value->type())) {
+          if (value->type() != Type::Int64) {
+            value = builder.build_resize_u(value, Type::Int64);
+          }
+        } else if (type_size(value->type()) != 8) {
+          builder.build_store(frame, builder.build_const(Type::Int64, 0), AliasingGroup(0), plan.slots[it]);
+        }
+        builder.build_store(frame, value, AliasingGroup(0), plan.slots[it]);
+      }
+      builder.build_exit();
+      section.set_ordering(BlockOrdering::Topological);
+      SymbolMap symbols;
+      X86CodeGen codegen(&section, {Reg::phys(12), Reg::phys(13)}, X86CodeGen::Mode::JIT, symbols);
+      return (const uint8_t*) codegen.deploy(_heap);
+    }
+
+    void prepare(uint8_t* buffer, Plan& plan) {
+      _resumes.fetch_add(1, std::memory_order_relaxed);
+      if (plan.comp == nullptr) {
+        plan.comp = compile(plan);
       }
       _transfer.target = _code + plan.code_offset;
-      _transfer.image = _image.data();
+      _transfer.comp = plan.comp;
       _transfer.frame_size = _frame_size;
+      _transfer.buffer = buffer;
     }
   public:
     OsrResume(Section* osr_section,
@@ -133,8 +175,7 @@ namespace metajit {
               const uint8_t* code):
         _code(code),
         _frame_size(codegen.frame_size()),
-        _interp(osr_section, {Interpreter::Bits::constant(Type::Ptr, 0)}) {
-      _image.resize(_frame_size + sizeof(uint64_t));
+        _section(osr_section) {
       std::unordered_map<uint32_t, const X86CodeGen::SavepointRecord*> records;
       for (const X86CodeGen::SavepointRecord& record : codegen.savepoints()) {
         records[record.inst->id()] = &record;
@@ -172,7 +213,8 @@ namespace metajit {
     const std::vector<Plan>& plans() const { return _plans; }
 
     void write_stats(std::ostream& out) const {
-      out << "OSR resumes " << _resumes.load() << std::endl;
+      out << "OSR resumes " << _resumes.load()
+          << " compiled prologues " << _compiles.load() << std::endl;
     }
 
     [[clang::preserve_none]] static void entry(uint8_t* buffer) {
