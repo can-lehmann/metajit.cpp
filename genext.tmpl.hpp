@@ -1031,12 +1031,10 @@ namespace metajit {
         );
       }
       Value* bits = nullptr;
-      if (value->type() == Type::Ptr) {
-        bits = _builder.build_ptr_to_int(value, Type::Int64);
+      if (value->type() == Type::Ptr || value->type() == Type::Float64) {
+        bits = _builder.build_bit_cast(value, Type::Int64);
       } else if (value->type() == Type::Float32) {
         bits = _builder.build_resize_u(_builder.build_bit_cast(value, Type::Int32), Type::Int64);
-      } else if (value->type() == Type::Float64) {
-        bits = _builder.build_bit_cast(value, Type::Int64);
       } else {
         bits = _builder.build_resize_u(value, Type::Int64);
       }
