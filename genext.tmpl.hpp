@@ -191,7 +191,7 @@ namespace metajit {
     static Value* align_to(Builder& builder, Value* value, size_t align) {
       Value* int_value = value;
       if (int_value->type() == Type::Ptr) {
-        int_value = builder.fold_ptr_to_int(value, Type::Int64);
+        int_value = builder.fold_bit_cast(value, Type::Int64);
       }
       Value* align_const = builder.build_const(int_value->type(), align);
       Value* current = builder.fold_mod_u(int_value, align_const);
@@ -1032,12 +1032,10 @@ namespace metajit {
         );
       }
       Value* bits = nullptr;
-      if (value->type() == Type::Ptr) {
-        bits = _builder.build_ptr_to_int(value, Type::Int64);
+      if (value->type() == Type::Ptr || value->type() == Type::Float64) {
+        bits = _builder.build_bit_cast(value, Type::Int64);
       } else if (value->type() == Type::Float32) {
         bits = _builder.build_resize_u(_builder.build_bit_cast(value, Type::Int32), Type::Int64);
-      } else if (value->type() == Type::Float64) {
-        bits = _builder.build_bit_cast(value, Type::Int64);
       } else {
         bits = _builder.build_resize_u(value, Type::Int64);
       }
@@ -1101,7 +1099,7 @@ namespace metajit {
         Value* reentry_fn_const = _builder.build_call(_syms.build_const_fast, Type::Ptr, {
           _jitir_builder,
           _builder.build_const(Type::Int32, (uint64_t) Type::Ptr),
-          _builder.build_ptr_to_int(_reentry_fn, Type::Int64)
+          _builder.build_bit_cast(_reentry_fn, Type::Int64)
         });
         Value* call = _builder.build_call(_syms.build_call, Type::Ptr, {
           _jitir_builder,

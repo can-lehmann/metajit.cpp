@@ -352,7 +352,7 @@ void test_alloca(DiffTestSuite& suite) {
     Value* ptr = builder.build_alloca(Type::Int64);
     builder.build_store(byte_ptr, data.input(Type::Int8), AliasingGroup(0), 0);
     data.output(builder.build_load(byte_ptr, Type::Int8, LoadFlags::None, AliasingGroup(0), 0));
-    data.output(builder.build_and(builder.build_ptr_to_int(ptr, Type::Int64), builder.build_const(Type::Int64, 7)));
+    data.output(builder.build_and(builder.build_bit_cast(ptr, Type::Int64), builder.build_const(Type::Int64, 7)));
   });
 
   for (Type type : {Type::Int32, Type::Int64, Type::Float32, Type::Float64}) {
@@ -766,7 +766,7 @@ void test_convert_f(DiffTestSuite& suite) {
 
 template<Type result_type>
 void ptr_to_int_outputs(Builder& builder, TestData& data, RandomRange range) {
-  Value* result = builder.build_ptr_to_int(data.input(range), result_type);
+  Value* result = builder.build_resize_u(builder.build_bit_cast(data.input(range), Type::Int64), result_type);
   data.output(result);
   if (result_type != Type::Int64) {
     data.output(builder.build_resize_u(result, Type::Int64));
