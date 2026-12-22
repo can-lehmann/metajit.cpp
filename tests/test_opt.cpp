@@ -5078,6 +5078,35 @@ b2:
     delete section;
   });
 
+  suite.test("simplifycfg removes current block").run([]() {
+    Context context;
+    Allocator allocator;
+    std::istringstream input(R"(section {
+b0(%0: Ptr):
+    Branch 0:Bool, true_block=b1, false_block=b3
+b1:
+    Store %0, 1:Int32, flags={}, aliasing=0, offset=0
+    Branch 0:Bool, true_block=b2, false_block=b3
+b2:
+    Store %0, 2:Int32, flags={}, aliasing=0, offset=0
+    Jump block=b1
+b3:
+    Store %0, 3:Int32, flags={}, aliasing=0, offset=0
+    Exit
+})");
+    Section* section = SectionReader<>::read_section(context, allocator, input);
+    section->set_ordering(BlockOrdering::Dominator);
+    check_simplifycfg(R"(section {
+b0(%0: Ptr):
+  Jump block=b1
+b1:
+  Store %0, 3:Int32, flags={}, aliasing=0, offset=0
+  Exit
+}
+)", section);
+    delete section;
+  });
+
   suite.test("simplifycfg unreachable loop argument").run([]() {
     Context context;
     Allocator allocator;
