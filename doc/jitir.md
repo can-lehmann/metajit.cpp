@@ -207,6 +207,22 @@ Type Checks:
 - `a->type() == Type::Ptr`
 - `is_int(type)`
 
+### BitCast
+
+Reinterpret the bits of an integer as a floating-point value of the same width, or vice versa.
+
+Arguments
+
+- **a**: `Value*`
+- **type**: `Type`
+
+Return Type: `type`
+
+Type Checks:
+
+- `(is_int(a->type()) && is_float(type)) || (is_float(a->type()) && is_int(type))`
+- `type_size(a->type()) == type_size(type)`
+
 ### Load
 
 Arguments

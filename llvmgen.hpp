@@ -291,6 +291,11 @@ namespace metajit {
           emit_arg(ptr_to_int->arg(0)),
           emit_type(ptr_to_int->type())
         );
+      } else if (dynmatch(BitCastInst, bit_cast, inst)) {
+        return _builder.CreateBitCast(
+          emit_arg(bit_cast->arg(0)),
+          emit_type(bit_cast->type())
+        );
       } else if (dynmatch(LoadInst, load, inst)) {
         return emit_load(load->ptr(), load->type(), load->flags(), load->aliasing(), load->offset());
       } else if (dynmatch(StoreInst, store, inst)) {
