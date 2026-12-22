@@ -1077,7 +1077,8 @@ b2:
 b0(%0: Ptr):
   %1 = Load %0, type=Int8, flags={}, aliasing=0, offset=0
   %2 = Add %1, 1:Int8
-  %3 = Eq %2, 4:Int8
+  %3 = Eq %1, 3:Int8
+  %4 = Eq %2, 4:Int8
   Branch %3, true_block=b1, false_block=b2
 b1:
   Store %0, 3:Int8, flags={}, aliasing=0, offset=1
@@ -1515,7 +1516,8 @@ b0(%0: Ptr):
   %1 = Load %0, type=Int8, flags={}, aliasing=0, offset=0
   %2 = Add %1, 255:Int8
   %3 = Sub %1, 1:Int8
-  %4 = Eq %2, 255:Int8
+  %4 = Eq %1, 0:Int8
+  %5 = Eq %2, 255:Int8
   Branch %4, true_block=b1, false_block=b2
 b1:
   Store %0, 0:Int8, flags={}, aliasing=0, offset=1

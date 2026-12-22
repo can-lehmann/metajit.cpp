@@ -39,6 +39,9 @@ add_reassoc_constants: Add(Add(x, C1), C2)
 add_not_plus_one: Add(Add(x, Xor(y, -1)), 1)
     => Sub(x, y)
 
+add_sub_cancel: Add(Sub(x, y), y)
+    => x
+
 
 # Sub
 
@@ -75,6 +78,9 @@ sub_constant_sub: Sub(C1, Sub(C2, x))
     C = C1 - C2
     => Add(x, C)
 
+sub_add_cancel: Sub(Add(x, y), y)
+    => x
+
 sub_constant_add: Sub(C1, Add(x, C2))
     C = C1 - C2
     => Sub(C, x)
@@ -91,6 +97,10 @@ mul_one: Mul(x, 1)
 mul_constants: Mul(C1, C2)
     C = C1 * C2
     => C
+
+mul_reassoc_constants: Mul(Mul(x, C1), C2)
+    C = C1 * C2
+    => Mul(x, C)
 
 mul_select_constant: Mul(Select(c, C1, C2), C3)
     Ctrue = C1 * C3
@@ -326,6 +336,10 @@ and_reassoc_constants: And(And(x, C1), C2)
 and_reassoc_redundant_constant: And(And(x, C1), C2)
     check C1 & C2 == C1
     => And(x, C1) # reuse inner op
+
+and_mul_trailing_zeros: And(Mul(x, C1), C2)
+    check C2 < C1 & -C1
+    => 0
 
 and_or_disjoint_masks: And(Or(x, And(y, C1)), C2)
     check C1 & C2 == 0
@@ -601,6 +615,10 @@ eq_rot_r_same_count: Eq(RotR(x, k), RotR(y, k))
 
 eq_sub_zero: Eq(Sub(x, y), 0)
     => Eq(x, y)
+
+eq_add_constant: Eq(Add(x, C1), C2)
+    C = C2 - C1
+    => Eq(x, C)
 
 eq_masked_impossible: Eq(And(x, Cmask), C2)
     check C2 & ~Cmask != 0
@@ -994,6 +1012,18 @@ shr_u_constants: ShrU(C1: T, C2)
     C = C1 >> C2
     => C
 
+shr_u_shr_u_in_range: ShrU(ShrU(x: T, C1), C2)
+    check C1 < width(T) and C2 < width(T)
+    Cshift = C1 + C2
+    check Cshift < width(T)
+    => ShrU(x, Cshift)
+
+shr_u_shr_u_out_of_range: ShrU(ShrU(x: T, C1), C2)
+    check C1 < width(T) and C2 < width(T)
+    Cshift = C1 + C2
+    check Cshift >= width(T)
+    => 0
+
 shr_u_select_constant: ShrU(Select(c, C1, C2): T, C3)
     check C3 < width(T)
     Ctrue = C1 >> C3
@@ -1025,3 +1055,8 @@ shr_s_constants: ShrS(C1: T, C2)
     check C2 < width(T)
     C = shr_s(C1, C2)
     => C
+
+shr_s_shr_s: ShrS(ShrS(x: T, C1), C2)
+    check C1 < width(T) and C2 < width(T)
+    Cshift = min(C1 + C2, width(T) - 1)
+    => ShrS(x, Cshift)
