@@ -1699,16 +1699,15 @@ namespace metajit {
       return build_resize_x(a, type);
     }
 
-    Value* fold_ptr_to_int(Value* a, Type type) {
-      return build_ptr_to_int(a, type);
-    }
-
     Value* fold_bit_cast(Value* a, Type type) {
+      if (a->type() == type) {
+        return a;
+      }
       if (dynmatch(Const, constant, a)) {
         return build_const(type, constant->value());
       }
       if (dynmatch(BitCastInst, bit_cast, a)) {
-        return bit_cast->arg(0);
+        return fold_bit_cast(bit_cast->arg(0), type);
       }
       return build_bit_cast(a, type);
     }
@@ -4379,14 +4378,6 @@ namespace metajit {
         }
       }
 
-      Bits ptr_to_int(Type to) const {
-        assert(type == Type::Ptr);
-        if (is_poison) {
-          return Bits::poison(to);
-        }
-        return Bits::constant(to, value);
-      }
-
       Bits bit_cast_to(Type to) const {
         if (is_poison) {
           return Bits::poison(to);
@@ -4686,9 +4677,6 @@ namespace metajit {
       } else if (dynmatch(FloatToIntSInst, float_to_int_s, _inst)) {
         Bits a = at(float_to_int_s->arg(0));
         _values[_inst] = a.float_to_int_s(float_to_int_s->type());
-      } else if (dynmatch(PtrToIntInst, ptr_to_int, _inst)) {
-        Bits a = at(ptr_to_int->arg(0));
-        _values[_inst] = a.ptr_to_int(ptr_to_int->type());
       } else if (dynmatch(BitCastInst, bit_cast, _inst)) {
         _values[_inst] = at(bit_cast->arg(0)).bit_cast_to(bit_cast->type());
       } else if (dynmatch(BitReverseInst, bit_reverse, _inst)) {

@@ -465,7 +465,7 @@ namespace metajit {
           return float_to_int_s(emit(float_to_int->arg(0)), float_to_int->type());
         } else if (dynmatch(BitCastInst, bit_cast, inst)) {
           ValueState input = emit(bit_cast->arg(0));
-          ValueState result(inst->type(), input.value());
+          ValueState result = resize(input, inst->type(), false);
           result.set_poison(input.is_poison());
           return result;
         } else if (dynmatch(LoadInst, load, inst)) {
