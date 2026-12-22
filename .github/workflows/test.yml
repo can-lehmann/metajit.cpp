@@ -66,6 +66,10 @@ jobs:
         run: |
           make tests/fuzzer Z3_FLAGS="-I../z3build/include -L../z3build/bin -lz3 -Wl,-rpath,$(pwd)/../z3build/bin"
           tests/fuzzer --number-of-runs=100
+      - name: Fuzz calls
+        working-directory: metajit.cpp
+        run: |
+          tests/fuzzer --mode=call --number-of-runs=50
       - name: Fuzz generating extensions
         working-directory: metajit.cpp
         run: |

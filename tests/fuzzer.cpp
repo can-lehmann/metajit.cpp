@@ -407,7 +407,8 @@ namespace metajit {
           try {
             if constexpr (std::is_same_v<DataType, TraceTestData>) {
               OrderBlocks::run(section, BlockOrdering::Topological);
-              check_trace_differential("", section, *_data, false, 4, 256);
+              bool x86_genext = rand() % 2;
+              check_trace_differential("", section, *_data, false, 4, 256, std::nullopt, x86_genext);
             } else {
               check_codegen_differential(
                 "",
