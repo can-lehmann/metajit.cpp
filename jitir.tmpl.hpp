@@ -1104,7 +1104,8 @@ namespace metajit {
     }
     return is_volatile() ||
            dynamic_cast<const StoreInst*>(this) ||
-           dynamic_cast<const CondStoreInst*>(this);
+           dynamic_cast<const CondStoreInst*>(this) ||
+           dynamic_cast<const ReentryPointInst*>(this);
   }
 
   bool Inst::could_trap() const {
@@ -4714,7 +4715,8 @@ namespace metajit {
         } else {
           _values[_inst] = a;
         }
-      } else if (dynamic_cast<CommentInst*>(_inst) || dynamic_cast<MetadataInst*>(_inst)) {
+      } else if (dynamic_cast<CommentInst*>(_inst) || dynamic_cast<MetadataInst*>(_inst) ||
+                 dynamic_cast<ReentryPointInst*>(_inst)) {
       }
 
       #define binop(name, expr) \

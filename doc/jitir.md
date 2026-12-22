@@ -740,6 +740,18 @@ Arguments
 Return Type: `Type::Void`
 
 
+### ReentryPoint
+
+Marks a point where execution may re-enter compiled code from outside. The operands are the values that are live at this point. Backends must place every operand in its canonical stack slot and assume no values are held in registers across this instruction.
+
+Arguments
+
+- **args**: Variable number of arguments
+- **id**: `uint32_t`
+
+Return Type: `Type::Void`
+
+
 ### Comment
 
 No-op. Used for adding comments to the IR.

@@ -11,6 +11,7 @@ section.json
 tests/test_insts
 tests/test_interpreter
 tests/test_clone
+tests/test_osr
 tests/test_fuzzer
 tests/test_cfg
 tests/test_knownbits

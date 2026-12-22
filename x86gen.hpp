@@ -361,6 +361,11 @@ namespace metajit {
     Reg ret;
   };
 
+  struct X86ReentryPointData {
+    size_t index = 0;
+    lwir::Span<Reg> args;
+  };
+
   class X86InstBuilder {
   private:
     Allocator& _allocator;
@@ -461,6 +466,10 @@ namespace metajit {
       std::copy(text.c_str(), text.c_str() + text.size(), data);
       data[text.size()] = '\0';
       return &build(X86Inst::Kind::Comment).set_data(data);
+    }
+
+    X86Inst* reentry_point_marker(X86ReentryPointData* data) {
+      return &build(X86Inst::Kind::ReentryPoint).set_data(data);
     }
 
     lwir::Span<Reg> alloc_regs(size_t count) {
@@ -646,6 +655,14 @@ namespace metajit {
       Reg current_reg;
       size_t stack_offset = ~size_t(0);
     };
+  public:
+    struct ReentryPointRecord {
+      ReentryPointInst* inst = nullptr;
+      std::vector<size_t> arg_offsets;
+      size_t code_offset = 0;
+    };
+  private:
+    std::vector<ReentryPointRecord> _reentry_points;
 
     Section* _section;
     Allocator& _allocator;
@@ -1129,7 +1146,16 @@ namespace metajit {
     }
 
     void isel(Inst* inst, Block* block) {
-      if (dynmatch(FreezeInst, freeze, inst)) {
+      if (dynmatch(ReentryPointInst, reentry_point, inst)) {
+        X86ReentryPointData* data = new (_allocator.alloc<X86ReentryPointData>()) X86ReentryPointData();
+        data->index = _reentry_points.size();
+        data->args = _builder.alloc_regs(reentry_point->arg_count());
+        for (size_t it = 0; it < reentry_point->arg_count(); it++) {
+          data->args[it] = vreg(reentry_point->arg(it));
+        }
+        _reentry_points.push_back(ReentryPointRecord{reentry_point, {}, 0});
+        _builder.reentry_point_marker(data);
+      } else if (dynmatch(FreezeInst, freeze, inst)) {
         move(vreg(inst), vreg(freeze->arg(0)));
         if (freeze->type() == Type::Bool) {
           _builder.and32_imm(vreg(inst), uint64_t(1));
@@ -2323,6 +2349,12 @@ namespace metajit {
             if (data->ret.is_virtual()) {
               _vreg_info[data->ret.id()].interval.incl(inst->name());
             }
+          } else if (inst->kind() == X86Inst::Kind::ReentryPoint) {
+            X86ReentryPointData* data = (X86ReentryPointData*) inst->data();
+            for (Reg arg : data->args) {
+              assert(arg.is_virtual());
+              _vreg_info[arg.id()].interval.incl(inst->name());
+            }
           }
         }
       }
@@ -2372,6 +2404,17 @@ namespace metajit {
             src_info.current_reg = Reg();
 
             it = it.erase();
+            continue;
+          } else if (inst->kind() == X86Inst::Kind::ReentryPoint) {
+            X86ReentryPointData* data = (X86ReentryPointData*) inst->data();
+            spill_all(reg_file);
+            ReentryPointRecord& record = _reentry_points[data->index];
+            for (Reg arg : data->args) {
+              VRegInfo& info = _vreg_info[arg.id()];
+              assert(info.stack_offset != ~size_t(0));
+              record.arg_offsets.push_back(info.stack_offset);
+            }
+            it++;
             continue;
           } else if (inst->kind() == X86Inst::Kind::Call || inst->kind() == X86Inst::Kind::TailJump) {
             X86CallData* data = (X86CallData*) inst->data();
@@ -2941,6 +2984,7 @@ namespace metajit {
       if (_mode == Mode::JIT) {
         with_timer(regalloc, regalloc());
       } else {
+        assert(_reentry_points.empty());
         with_timer(regalloc, graph_coloring_regalloc());
       }
 
@@ -2999,6 +3043,9 @@ namespace metajit {
       for (X86Block* block : _blocks) {
         offsets[block->name()] = buffer.size();
         for (X86Inst* inst : *block) {
+          if (inst->kind() == X86Inst::Kind::ReentryPoint) {
+            _reentry_points[((X86ReentryPointData*) inst->data())->index].code_offset = buffer.size();
+          }
           emit(inst, buffer, labels);
         }
       }
@@ -3211,6 +3258,10 @@ namespace metajit {
       emit(bytes);
       return heap.alloc(bytes.data(), bytes.size());
     }
+
+    const std::vector<ReentryPointRecord>& reentry_points() const { return _reentry_points; }
+
+    size_t frame_size() const { return _stack_offset_alloc.frame_size(); }
 
     size_t inst_count() const {
       size_t count = 0;

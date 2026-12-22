@@ -648,6 +648,15 @@ jitir = IR(
             type_checks = [],
             doc = "Optional annotation with a variable operand list"
         ),
+        Inst("ReentryPoint",
+            args = [
+                Arg("args", type=CountVarargsValueType()),
+                Arg("id", Type("uint32_t"))
+            ],
+            type = "Type::Void",
+            type_checks = [],
+            doc = "Marks a point where execution may re-enter compiled code from outside. The operands are the values that are live at this point. Backends must place every operand in its canonical stack slot and assume no values are held in registers across this instruction."
+        ),
         Inst("Comment",
             args = [Arg("text", Type("const char*"), setter=True)],
             type = "Type::Void",
