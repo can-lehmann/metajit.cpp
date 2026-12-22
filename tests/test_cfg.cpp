@@ -228,6 +228,78 @@ int main(int argc, char** argv) {
     }
   });
 
+  for (bool has_latch : {true, false}) {
+    suite.diff_test(
+      has_latch ? "nested_loop_body_after_outer_latch" : "nested_loop_without_outer_latch"
+    ).aot(false).run([has_latch](Builder& builder, TestData& data) {
+      Block* outer = builder.build_block();
+      Block* outer_body = builder.build_block();
+      Block* inner = builder.build_block();
+      Block* latch = has_latch ? builder.build_block() : outer;
+      Block* inner_body = builder.build_block();
+      Block* end = builder.build_block();
+
+      Value* zero = builder.build_const(Type::Int64, 0);
+      Value* one = builder.build_const(Type::Int64, 1);
+      Value* i = builder.build_alloca(8, 8);
+      Value* j = builder.build_alloca(8, 8);
+      Value* sum = builder.build_alloca(8, 8);
+      std::vector<Value*> values;
+      for (size_t it = 0; it < 12; it++) {
+        values.push_back(data.input(Type::Int64));
+      }
+      builder.build_store(i, zero, AliasingGroup(0), 0);
+      builder.build_store(sum, zero, AliasingGroup(0), 0);
+      builder.build_jump(outer);
+
+      builder.move_to_end(outer);
+      Value* i_value = builder.build_load(i, Type::Int64, LoadFlags::None, AliasingGroup(0), 0);
+      builder.build_branch(
+        builder.build_lt_u(i_value, builder.build_const(Type::Int64, 3)), outer_body, end
+      );
+
+      builder.move_to_end(outer_body);
+      Value* outer_sum = builder.build_load(sum, Type::Int64, LoadFlags::None, AliasingGroup(0), 0);
+      for (Value* value : values) {
+        outer_sum = builder.build_xor(builder.build_add(outer_sum, value), i_value);
+      }
+      builder.build_store(sum, outer_sum, AliasingGroup(0), 0);
+      builder.build_store(i, builder.build_add(i_value, one), AliasingGroup(0), 0);
+      builder.build_store(j, zero, AliasingGroup(0), 0);
+      builder.build_jump(inner);
+
+      builder.move_to_end(inner);
+      Value* j_value = builder.build_load(j, Type::Int64, LoadFlags::None, AliasingGroup(0), 0);
+      builder.build_branch(
+        builder.build_lt_u(j_value, builder.build_const(Type::Int64, 2)), inner_body, latch
+      );
+
+      if (has_latch) {
+        builder.move_to_end(latch);
+        builder.build_jump(outer);
+      }
+
+      builder.move_to_end(inner_body);
+      std::vector<Value*> inner_values;
+      for (size_t it = 0; it < 12; it++) {
+        inner_values.push_back(data.input(Type::Int64));
+      }
+      Value* inner_sum = builder.build_load(sum, Type::Int64, LoadFlags::None, AliasingGroup(0), 0);
+      for (Value* value : inner_values) {
+        inner_sum = builder.build_xor(builder.build_add(inner_sum, value), j_value);
+      }
+      for (Value* value : inner_values) {
+        inner_sum = builder.build_add(inner_sum, value);
+      }
+      builder.build_store(sum, inner_sum, AliasingGroup(0), 0);
+      builder.build_store(j, builder.build_add(j_value, one), AliasingGroup(0), 0);
+      builder.build_jump(inner);
+
+      builder.move_to_end(end);
+      data.output(builder.build_load(sum, Type::Int64, LoadFlags::None, AliasingGroup(0), 0));
+    });
+  }
+
   suite.diff_test("sum_to").run([](Builder& builder, TestData& data) {
     Block* loop_header = builder.build_block({Type::Int64, Type::Int64}); // (i, sum)
     Block* loop_body = builder.build_block();
