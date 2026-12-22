@@ -1030,12 +1030,20 @@ namespace metajit {
           _builder.build_const(Type::Ptr, (uint64_t)(void*) _false_const)
         );
       }
+      Value* bits = nullptr;
+      if (value->type() == Type::Ptr || value->type() == Type::Float64) {
+        bits = _builder.build_bit_cast(value, Type::Int64);
+      } else if (value->type() == Type::Float32) {
+        bits = _builder.build_resize_u(_builder.build_bit_cast(value, Type::Int32), Type::Int64);
+      } else {
+        bits = _builder.build_resize_u(value, Type::Int64);
+      }
       return _builder.build_call(
         _syms.build_const_fast, Type::Ptr,
         {
           _jitir_builder,
           _builder.build_const(Type::Int32, (uint64_t)value->type()),
-          _builder.build_resize_u(value, Type::Int64)
+          bits
         }
       );
     }
@@ -1164,7 +1172,7 @@ namespace metajit {
         Type::Ptr,
         [&]() -> Value* {
           if (dynmatch(PromoteInst, promote, inst)) {
-            if (is_int_or_bool(promote->type()) && !_binding_time_groups.is_static(promote->arg(0))) {
+            if (!_binding_time_groups.is_static(promote->arg(0))) {
               return emit_branch(
                 is_const(promote->arg(0)),
                 Type::Ptr,
