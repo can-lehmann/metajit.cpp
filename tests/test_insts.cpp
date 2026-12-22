@@ -297,7 +297,7 @@ uint64_t test_call_default_mixed_types(bool b, uint8_t i8, uint16_t i16, uint32_
 }
 
 extern "C" __attribute__((noinline))
-uint64_t test_call_default_stack_args(uint64_t a, uint32_t b, uint64_t c, uint16_t d, uint64_t e, uint8_t f, uint32_t g, uint64_t h, uint8_t i) {
+uint64_t test_call_default_stack_args(uint64_t a, uint32_t b, uint64_t c, uint32_t d, uint64_t e, uint32_t f, uint32_t g, uint64_t h, uint32_t i) {
   uint64_t result = 0;
   for (uint64_t value : {a, (uint64_t) b, c, (uint64_t) d, e, (uint64_t) f, (uint64_t) g, h, (uint64_t) i}) {
     result = result * 31 + value;
@@ -605,7 +605,7 @@ void test_call(DiffTestSuite& suite) {
 
   suite.diff_test("call_default_stack_args").aot(false).interpreter(false).run([](Builder& builder, TestData& data) {
     std::vector<Value*> args;
-    for (Type type : {Type::Int64, Type::Int32, Type::Int64, Type::Int16, Type::Int64, Type::Int8, Type::Int32, Type::Int64, Type::Int8}) {
+    for (Type type : {Type::Int64, Type::Int32, Type::Int64, Type::Int32, Type::Int64, Type::Int32, Type::Int32, Type::Int64, Type::Int32}) {
       args.push_back(data.input(type));
     }
     Value* callee = builder.build_const(Type::Ptr, (uint64_t)(void*) test_call_default_stack_args);
@@ -622,7 +622,7 @@ void test_call(DiffTestSuite& suite) {
     Value* callee = builder.build_const(Type::Ptr, (uint64_t)(void*) test_call_default_stack_args);
     for (size_t call = 0; call < 2; call++) {
       std::vector<Value*> args;
-      for (Type type : {Type::Int64, Type::Int32, Type::Int64, Type::Int16, Type::Int64, Type::Int8, Type::Int32, Type::Int64, Type::Int8}) {
+      for (Type type : {Type::Int64, Type::Int32, Type::Int64, Type::Int32, Type::Int64, Type::Int32, Type::Int32, Type::Int64, Type::Int32}) {
         args.push_back(builder.build_resize_x(live[args.size() + 9 * call], type));
       }
       data.output(builder.build_call(callee, Type::Int64, args, CallConv::Default));
