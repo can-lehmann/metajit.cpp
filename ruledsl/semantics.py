@@ -58,6 +58,11 @@ def clz(bits):
     return result
 
 
+def popcount(bits):
+    return z3.Sum(*(z3.ZeroExt(bits.size() - 1, z3.Extract(index, index, bits))
+                    for index in range(bits.size())))
+
+
 def bit_reverse(bits):
     if bits.size() == 1:
         return bits
@@ -89,9 +94,7 @@ def emit(kind, args, type_):
         else:
             bits = resize_bits(a, type_.width, kind == "ResizeS")
     elif kind == "Popcount":
-        bits = z3.BitVecVal(0, type_.width)
-        for index in range(a.size()):
-            bits += z3.ZeroExt(type_.width - 1, z3.Extract(index, index, a))
+        bits = popcount(a)
     elif kind == "Clz":
         bits = clz(a)
     elif kind == "BitReverse":

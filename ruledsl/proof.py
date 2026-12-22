@@ -19,7 +19,7 @@ import warnings
 import z3
 
 from . import ast
-from .semantics import Value, bit_reverse, clz, emit, mul_high_u, resize_bits
+from .semantics import Value, bit_reverse, clz, emit, mul_high_u, popcount, resize_bits
 from .source import SourceError
 from .typecheck import KNOWN_BITS_FUNCTIONS, check
 from .types import ConcreteType
@@ -275,6 +275,16 @@ class Prover:
             elif node.name == "shr_s":
                 value = args[0].value >> args[1].value
                 valid = z3.And(valid, z3.ULT(args[1].value, args[0].value.size()))
+            elif node.name in {"div_s", "mod_s"}:
+                left, right = args[0].value, args[1].value
+                if node.name == "div_s":
+                    value = left / right
+                else:
+                    value = z3.SRem(left, right)
+                overflow = z3.And(left == 1 << (left.size() - 1), right == -1)
+                valid = z3.And(valid, right != 0, z3.Not(overflow))
+            elif node.name == "popcount":
+                value = popcount(args[0].value)
             elif node.name == "lt_s":
                 value = args[0].value < args[1].value
             elif node.name == "mul_high_u":

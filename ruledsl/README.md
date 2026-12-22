@@ -131,6 +131,12 @@ to preserve its out-of-range poison behavior.
 arguments and the result share a type. Like `>>`, it requires `K` to be less
 than that width.
 
+`div_s(C1, C2)` and `mod_s(C1, C2)` divide signed integers at their inferred
+width, rounding toward zero. Both arguments and the result share a type. The
+divisor must be nonzero, and dividing the smallest integer by `-1` is invalid.
+
+`popcount(C)` counts one bits and preserves the input type.
+
 `lt_s(C1, C2)` compares `C1` and `C2` as signed integers at their inferred
 width. It is a condition, like `C1 < C2`.
 
