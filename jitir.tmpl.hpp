@@ -6049,7 +6049,7 @@ namespace metajit {
           remove(block);
           continue;
         }
-        while (true) {
+        while (!removed.at(block->name())) {
           if (dynmatch(BranchInst, branch, block->terminator())) {
             Value* cond = branch->cond();
             // if the targets are both the same, we can replace with a jump
