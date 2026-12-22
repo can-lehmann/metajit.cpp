@@ -1464,14 +1464,6 @@ namespace metajit {
       return metadata;
     }
 
-    ReentryPointInst* build_reentry_point(const lwir::Span<Value*>& args, uint32_t id) {
-      ReentryPointInst* reentry_point = build_reentry_point(args.size(), id);
-      for (size_t i = 0; i < args.size(); i++) {
-        reentry_point->set_arg(i, args[i]);
-      }
-      return reentry_point;
-    }
-
     JumpInst* build_jump(Block* block, const lwir::Span<Value*>& args) {
       JumpInst* jump = build_jump(args.size(), block);
       for (size_t it = 0; it < args.size(); it++) {
@@ -4544,19 +4536,6 @@ namespace metajit {
         }
       }
       return Event::None;
-    }
-
-    void set(NamedValue* value, Bits bits) {
-      _values[value] = bits;
-    }
-
-    Bits get(NamedValue* value) {
-      return _values[value];
-    }
-
-    void execute(Inst* inst) {
-      _inst = inst;
-      step();
     }
 
     Event run() {
