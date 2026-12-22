@@ -51,15 +51,14 @@ namespace metajit {
     const uint8_t* target = nullptr;
     const uint8_t* comp = nullptr;
     uint64_t frame_size = 0;
-    uint8_t* buffer = nullptr;
   };
 
-  [[gnu::naked]] [[clang::preserve_none]] inline void osr_enter(uint8_t* transfer) {
+  [[gnu::naked]] [[clang::preserve_none]] inline void osr_enter(uint8_t* buffer, uint8_t* transfer) {
     asm volatile(
-      "movq 0(%%r12), %%rax\n"
-      "movq 8(%%r12), %%rdx\n"
-      "movq 16(%%r12), %%rcx\n"
-      "movq 24(%%r12), %%r13\n"
+      "movq 0(%%r13), %%rax\n"
+      "movq 8(%%r13), %%rdx\n"
+      "movq 16(%%r13), %%rcx\n"
+      "movq %%r12, %%r13\n"
       "subq %%rcx, %%rsp\n"
       "pushq %%rax\n"
       "leaq 8(%%rsp), %%r12\n"
@@ -92,7 +91,7 @@ namespace metajit {
     std::atomic<uint64_t> _resumes{0};
     std::atomic<uint64_t> _compiles{0};
 
-    inline static OsrResume* _instance = nullptr;
+    OsrReentryFn _entry = nullptr;
 
     static void collect(NamedValue* value,
                         const std::unordered_set<NamedValue*>& captured,
@@ -158,7 +157,7 @@ namespace metajit {
       return (const uint8_t*) codegen.deploy(_heap);
     }
 
-    void prepare(uint8_t* buffer, Plan& plan) {
+    void prepare(Plan& plan) {
       _resumes.fetch_add(1, std::memory_order_relaxed);
       if (plan.comp == nullptr) {
         plan.comp = compile(plan);
@@ -166,7 +165,37 @@ namespace metajit {
       _transfer.target = _code + plan.code_offset;
       _transfer.comp = plan.comp;
       _transfer.frame_size = _frame_size;
-      _transfer.buffer = buffer;
+    }
+
+    [[clang::preserve_none]] static void resume(uint8_t* buffer, uint8_t* data) {
+      OsrResume* self = (OsrResume*) data;
+      uint32_t id;
+      std::memcpy(&id, buffer, sizeof(id));
+      if (id >= self->_plans.size() || !self->_plans[id].valid) {
+        std::cerr << "no osr plan for reentry closure " << id << std::endl;
+        std::abort();
+      }
+      self->prepare(self->_plans[id]);
+      [[clang::musttail]] return osr_enter(buffer, (uint8_t*) &self->_transfer);
+    }
+
+    OsrReentryFn compile_entry() {
+      Context context;
+      Allocator allocator;
+      Section section(context, allocator);
+      Builder builder(&section);
+      builder.move_to_end(builder.build_block({Type::Ptr}));
+      builder.build_call(
+        builder.build_const(Type::Ptr, (uint64_t) (uintptr_t) &resume),
+        Type::Void,
+        {builder.entry_arg(0), builder.build_const(Type::Ptr, (uint64_t) (uintptr_t) this)},
+        CallConv::PreserveNone,
+        CallFlags::MustTail
+      );
+      builder.build_exit();
+      section.set_ordering(BlockOrdering::Topological);
+      X86CodeGen codegen(&section, {Reg::phys(12)});
+      return (OsrReentryFn) codegen.deploy(_heap);
     }
   public:
     OsrResume(Section* osr_section,
@@ -209,7 +238,7 @@ namespace metajit {
         }
         plan.valid = true;
       }
-      _instance = this;
+      _entry = compile_entry();
     }
 
     const std::vector<Plan>& plans() const { return _plans; }
@@ -219,16 +248,6 @@ namespace metajit {
           << " compiled prologues " << _compiles.load() << std::endl;
     }
 
-    [[clang::preserve_none]] static void entry(uint8_t* buffer) {
-      OsrResume* self = _instance;
-      uint32_t id;
-      std::memcpy(&id, buffer, sizeof(id));
-      if (id >= self->_plans.size() || !self->_plans[id].valid) {
-        std::cerr << "no osr plan for reentry closure " << id << std::endl;
-        std::abort();
-      }
-      self->prepare(buffer, self->_plans[id]);
-      [[clang::musttail]] return osr_enter((uint8_t*) &self->_transfer);
-    }
+    OsrReentryFn entry() const { return _entry; }
   };
 }
