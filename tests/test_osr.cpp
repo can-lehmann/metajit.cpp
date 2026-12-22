@@ -24,7 +24,7 @@ using Fn = void(* [[clang::preserve_none]])(uint8_t*);
 int main(int argc, char** argv) {
   unittest::Suite suite(argc, argv);
 
-  unittest::Test("savepoint_records").suite(suite).run([]() {
+  unittest::Test("reentry_point_records").suite(suite).run([]() {
     Context context;
     Allocator allocator;
     Section section(context, allocator);
@@ -33,10 +33,10 @@ int main(int argc, char** argv) {
     Value* state = b.entry_arg(0);
     Value* x = b.build_load(state, Type::Int32, LoadFlags::None, AliasingGroup(1), 0);
     Value* y = b.build_load(state, Type::Int32, LoadFlags::None, AliasingGroup(2), 4);
-    SavepointInst* savepoint = b.build_savepoint(3, 7);
-    savepoint->set_arg(0, x);
-    savepoint->set_arg(1, y);
-    savepoint->set_arg(2, state);
+    ReentryPointInst* reentry_point = b.build_reentry_point(3, 7);
+    reentry_point->set_arg(0, x);
+    reentry_point->set_arg(1, y);
+    reentry_point->set_arg(2, state);
     Value* sum = b.build_add(x, y);
     b.build_store(state, sum, AliasingGroup(3), 8);
     b.build_exit();
@@ -52,9 +52,9 @@ int main(int argc, char** argv) {
     fn((uint8_t*) mem);
     unittest_assert(mem[2] == 42);
 
-    unittest_assert(codegen.savepoints().size() == 1);
-    const X86CodeGen::SavepointRecord& record = codegen.savepoints()[0];
-    unittest_assert(record.inst == savepoint);
+    unittest_assert(codegen.reentry_points().size() == 1);
+    const X86CodeGen::ReentryPointRecord& record = codegen.reentry_points()[0];
+    unittest_assert(record.inst == reentry_point);
     unittest_assert(record.inst->id() == 7);
     unittest_assert(record.arg_offsets.size() == 3);
     std::set<size_t> offsets(record.arg_offsets.begin(), record.arg_offsets.end());
@@ -65,7 +65,7 @@ int main(int argc, char** argv) {
     unittest_assert(record.code_offset > 0);
   });
 
-  unittest::Test("clone_with_savepoints").suite(suite).run([]() {
+  unittest::Test("clone_with_reentry_points").suite(suite).run([]() {
     Context context;
     Allocator allocator;
     Section section(context, allocator);
@@ -110,18 +110,18 @@ int main(int argc, char** argv) {
     Context cloned_context;
     Allocator cloned_allocator;
     Section cloned(cloned_context, cloned_allocator);
-    ReentryClosures cloned_exits = clone_with_savepoints(&section, exits, &cloned);
+    ReentryClosures cloned_exits = clone_with_reentry_points(&section, exits, &cloned);
     unittest_assert(!cloned.verify(std::cerr));
 
-    size_t savepoint_count = 0;
+    size_t reentry_point_count = 0;
     for (Block* block : cloned) {
       for (Inst* inst : *block) {
-        if (dynamic_cast<SavepointInst*>(inst)) {
-          savepoint_count++;
+        if (dynamic_cast<ReentryPointInst*>(inst)) {
+          reentry_point_count++;
         }
       }
     }
-    unittest_assert(savepoint_count == closure_count);
+    unittest_assert(reentry_point_count == closure_count);
 
     SymbolMap symbols;
     CodeHeap heap;
@@ -130,8 +130,8 @@ int main(int argc, char** argv) {
     X86CodeGen cloned_codegen(&cloned, {Reg::phys(12)}, X86CodeGen::Mode::JIT, symbols);
     Fn cloned_fn = (Fn) cloned_codegen.deploy(heap);
 
-    unittest_assert(cloned_codegen.savepoints().size() == savepoint_count);
-    for (const X86CodeGen::SavepointRecord& record : cloned_codegen.savepoints()) {
+    unittest_assert(cloned_codegen.reentry_points().size() == reentry_point_count);
+    for (const X86CodeGen::ReentryPointRecord& record : cloned_codegen.reentry_points()) {
       unittest_assert(record.arg_offsets.size() == record.inst->arg_count());
     }
 
@@ -185,7 +185,7 @@ int main(int argc, char** argv) {
     Context cloned_context;
     Allocator cloned_allocator;
     Section cloned(cloned_context, cloned_allocator);
-    ReentryClosures cloned_exits = clone_with_savepoints(&section, exits, &cloned);
+    ReentryClosures cloned_exits = clone_with_reentry_points(&section, exits, &cloned);
     unittest_assert(!cloned.verify(std::cerr));
 
     SymbolMap symbols;
@@ -276,7 +276,7 @@ int main(int argc, char** argv) {
     Context cloned_context;
     Allocator cloned_allocator;
     Section cloned(cloned_context, cloned_allocator);
-    ReentryClosures cloned_exits = clone_with_savepoints(&section, exits, &cloned);
+    ReentryClosures cloned_exits = clone_with_reentry_points(&section, exits, &cloned);
     unittest_assert(!cloned.verify(std::cerr));
 
     SymbolMap symbols;

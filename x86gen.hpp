@@ -361,7 +361,7 @@ namespace metajit {
     Reg ret;
   };
 
-  struct X86SavepointData {
+  struct X86ReentryPointData {
     size_t index = 0;
     lwir::Span<Reg> args;
   };
@@ -464,8 +464,8 @@ namespace metajit {
       return &build(X86Inst::Kind::Comment).set_data(data);
     }
 
-    X86Inst* savepoint_marker(X86SavepointData* data) {
-      return &build(X86Inst::Kind::Savepoint).set_data(data);
+    X86Inst* reentry_point_marker(X86ReentryPointData* data) {
+      return &build(X86Inst::Kind::ReentryPoint).set_data(data);
     }
 
     lwir::Span<Reg> alloc_regs(size_t count) {
@@ -652,13 +652,13 @@ namespace metajit {
       size_t stack_offset = ~size_t(0);
     };
   public:
-    struct SavepointRecord {
-      SavepointInst* inst = nullptr;
+    struct ReentryPointRecord {
+      ReentryPointInst* inst = nullptr;
       std::vector<size_t> arg_offsets;
       size_t code_offset = 0;
     };
   private:
-    std::vector<SavepointRecord> _savepoints;
+    std::vector<ReentryPointRecord> _reentry_points;
 
     Section* _section;
     Allocator& _allocator;
@@ -1122,15 +1122,15 @@ namespace metajit {
     }
 
     void isel(Inst* inst, Block* block) {
-      if (dynmatch(SavepointInst, savepoint, inst)) {
-        X86SavepointData* data = new (_allocator.alloc<X86SavepointData>()) X86SavepointData();
-        data->index = _savepoints.size();
-        data->args = _builder.alloc_regs(savepoint->arg_count());
-        for (size_t it = 0; it < savepoint->arg_count(); it++) {
-          data->args[it] = vreg(savepoint->arg(it));
+      if (dynmatch(ReentryPointInst, reentry_point, inst)) {
+        X86ReentryPointData* data = new (_allocator.alloc<X86ReentryPointData>()) X86ReentryPointData();
+        data->index = _reentry_points.size();
+        data->args = _builder.alloc_regs(reentry_point->arg_count());
+        for (size_t it = 0; it < reentry_point->arg_count(); it++) {
+          data->args[it] = vreg(reentry_point->arg(it));
         }
-        _savepoints.push_back(SavepointRecord{savepoint, {}, 0});
-        _builder.savepoint_marker(data);
+        _reentry_points.push_back(ReentryPointRecord{reentry_point, {}, 0});
+        _builder.reentry_point_marker(data);
       } else if (dynmatch(FreezeInst, freeze, inst)) {
         move(vreg(inst), vreg(freeze->arg(0)));
         if (freeze->type() == Type::Bool) {
@@ -2317,8 +2317,8 @@ namespace metajit {
             if (data->ret.is_virtual()) {
               _vreg_info[data->ret.id()].interval.incl(inst->name());
             }
-          } else if (inst->kind() == X86Inst::Kind::Savepoint) {
-            X86SavepointData* data = (X86SavepointData*) inst->data();
+          } else if (inst->kind() == X86Inst::Kind::ReentryPoint) {
+            X86ReentryPointData* data = (X86ReentryPointData*) inst->data();
             for (Reg arg : data->args) {
               assert(arg.is_virtual());
               _vreg_info[arg.id()].interval.incl(inst->name());
@@ -2373,10 +2373,10 @@ namespace metajit {
 
             it = it.erase();
             continue;
-          } else if (inst->kind() == X86Inst::Kind::Savepoint) {
-            X86SavepointData* data = (X86SavepointData*) inst->data();
+          } else if (inst->kind() == X86Inst::Kind::ReentryPoint) {
+            X86ReentryPointData* data = (X86ReentryPointData*) inst->data();
             spill_all(reg_file);
-            SavepointRecord& record = _savepoints[data->index];
+            ReentryPointRecord& record = _reentry_points[data->index];
             for (Reg arg : data->args) {
               VRegInfo& info = _vreg_info[arg.id()];
               assert(info.stack_offset != ~size_t(0));
@@ -2952,7 +2952,7 @@ namespace metajit {
       if (_mode == Mode::JIT) {
         with_timer(regalloc, regalloc());
       } else {
-        assert(_savepoints.empty());
+        assert(_reentry_points.empty());
         with_timer(regalloc, graph_coloring_regalloc());
       }
 
@@ -3011,8 +3011,8 @@ namespace metajit {
       for (X86Block* block : _blocks) {
         offsets[block->name()] = buffer.size();
         for (X86Inst* inst : *block) {
-          if (inst->kind() == X86Inst::Kind::Savepoint) {
-            _savepoints[((X86SavepointData*) inst->data())->index].code_offset = buffer.size();
+          if (inst->kind() == X86Inst::Kind::ReentryPoint) {
+            _reentry_points[((X86ReentryPointData*) inst->data())->index].code_offset = buffer.size();
           }
           emit(inst, buffer, labels);
         }
@@ -3227,7 +3227,7 @@ namespace metajit {
       return heap.alloc(bytes.data(), bytes.size());
     }
 
-    const std::vector<SavepointRecord>& savepoints() const { return _savepoints; }
+    const std::vector<ReentryPointRecord>& reentry_points() const { return _reentry_points; }
 
     size_t frame_size() const { return _stack_offset_alloc.frame_size(); }
 

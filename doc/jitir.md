@@ -739,7 +739,7 @@ Arguments
 Return Type: `Type::Void`
 
 
-### Savepoint
+### ReentryPoint
 
 Marks a point where execution may re-enter compiled code from outside. The operands are the values that are live at this point. Backends must place every operand in its canonical stack slot and assume no values are held in registers across this instruction.
 

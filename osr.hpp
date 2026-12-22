@@ -20,9 +20,9 @@
 #include "x86gen.hpp"
 
 namespace metajit {
-  inline ReentryClosures clone_with_savepoints(Section* section,
-                                               const ReentryClosures& exits,
-                                               Section* cloned) {
+  inline ReentryClosures clone_with_reentry_points(Section* section,
+                                                   const ReentryClosures& exits,
+                                                   Section* cloned) {
     Clone clone(section, cloned);
     ReentryClosures cloned_exits = exits.to_cloned(clone);
     Builder builder(cloned);
@@ -34,9 +34,9 @@ namespace metajit {
             continue;
           }
           builder.move_before(block, inst);
-          SavepointInst* savepoint = builder.build_savepoint(closure.live.size(), closure.id);
+          ReentryPointInst* reentry_point = builder.build_reentry_point(closure.live.size(), closure.id);
           for (size_t it = 0; it < closure.live.size(); it++) {
-            savepoint->set_arg(it, closure.live[it]);
+            reentry_point->set_arg(it, closure.live[it]);
           }
         }
       }
@@ -176,15 +176,15 @@ namespace metajit {
         _code(code),
         _frame_size(codegen.frame_size()),
         _section(osr_section) {
-      std::unordered_map<uint32_t, const X86CodeGen::SavepointRecord*> records;
-      for (const X86CodeGen::SavepointRecord& record : codegen.savepoints()) {
+      std::unordered_map<uint32_t, const X86CodeGen::ReentryPointRecord*> records;
+      for (const X86CodeGen::ReentryPointRecord& record : codegen.reentry_points()) {
         records[record.inst->id()] = &record;
       }
       for (auto& [inst, closure] : closures) {
         if (closure.reuse) {
           continue;
         }
-        const X86CodeGen::SavepointRecord* record = records.at(closure.id);
+        const X86CodeGen::ReentryPointRecord* record = records.at(closure.id);
         if (_plans.size() <= closure.id) {
           _plans.resize(closure.id + 1);
         }

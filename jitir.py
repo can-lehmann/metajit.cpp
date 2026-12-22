@@ -648,7 +648,7 @@ jitir = IR(
             type_checks = [],
             doc = "Optional annotation with a variable operand list"
         ),
-        Inst("Savepoint",
+        Inst("ReentryPoint",
             args = [
                 Arg("args", type=CountVarargsValueType()),
                 Arg("id", Type("uint32_t"))

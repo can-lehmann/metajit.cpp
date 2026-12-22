@@ -1092,7 +1092,7 @@ namespace metajit {
     return is_volatile() ||
            dynamic_cast<const StoreInst*>(this) ||
            dynamic_cast<const CondStoreInst*>(this) ||
-           dynamic_cast<const SavepointInst*>(this) ||
+           dynamic_cast<const ReentryPointInst*>(this) ||
            dynamic_cast<const CallInst*>(this);
   }
 
@@ -1464,12 +1464,12 @@ namespace metajit {
       return metadata;
     }
 
-    SavepointInst* build_savepoint(const lwir::Span<Value*>& args, uint32_t id) {
-      SavepointInst* savepoint = build_savepoint(args.size(), id);
+    ReentryPointInst* build_reentry_point(const lwir::Span<Value*>& args, uint32_t id) {
+      ReentryPointInst* reentry_point = build_reentry_point(args.size(), id);
       for (size_t i = 0; i < args.size(); i++) {
-        savepoint->set_arg(i, args[i]);
+        reentry_point->set_arg(i, args[i]);
       }
-      return savepoint;
+      return reentry_point;
     }
 
     JumpInst* build_jump(Block* block, const lwir::Span<Value*>& args) {
@@ -4706,7 +4706,7 @@ namespace metajit {
           _values[_inst] = a;
         }
       } else if (dynamic_cast<CommentInst*>(_inst) || dynamic_cast<MetadataInst*>(_inst) ||
-                 dynamic_cast<SavepointInst*>(_inst)) {
+                 dynamic_cast<ReentryPointInst*>(_inst)) {
       }
 
       #define binop(name, expr) \

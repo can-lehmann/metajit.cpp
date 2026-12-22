@@ -247,7 +247,7 @@ x86_inst(TailJump, tail_jump, { use(rm); }, true, { reg = Reg::phys(4); rex_w();
 
 x86_inst(Comment, comment, {}, false, { })
 
-x86_inst(Savepoint, savepoint_marker, {}, false, { })
+x86_inst(ReentryPoint, reentry_point_marker, {}, false, { })
 
 binop_x86_inst(AddSS, addss, binop_usedef, false, { byte(0xf3); rex_opt(); byte(0x0f); byte(0x58); modrm(); })
 binop_x86_inst(SubSS, subss, binop_usedef, false, { byte(0xf3); rex_opt(); byte(0x0f); byte(0x5c); modrm(); })
