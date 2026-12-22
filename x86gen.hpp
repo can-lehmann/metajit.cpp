@@ -854,8 +854,20 @@ namespace metajit {
       }
     }
 
+    Inst* single_use(Value* value) const {
+      if (!value->is_inst()) {
+        return nullptr;
+      }
+      Inst* inst = static_cast<Inst*>(value);
+      if (_use_counts.at(inst) != 1) {
+        return nullptr;
+      }
+      return inst;
+    }
+
     X86Inst::Mem build_add_mem(Type type, Value* a, Value* b) {
-      if (!dynamic_cast<Const*>(b) && (dynamic_cast<ShlInst*>(a) || dynamic_cast<MulInst*>(a))) {
+      Inst* lhs = single_use(a);
+      if (!dynamic_cast<Const*>(b) && (dynamic_cast<ShlInst*>(lhs) || dynamic_cast<MulInst*>(lhs))) {
         std::swap(a, b);
       }
       X86Inst::Mem mem;
@@ -866,7 +878,7 @@ namespace metajit {
             sign_extend_imm(constant_b)
           );
         }
-      } else if (dynmatch(MulInst, mul, b)) {
+      } else if (dynmatch(MulInst, mul, single_use(b))) {
         if (dynmatch(Const, constant_scale, mul->arg(1))) {
           if (constant_scale->value() == 2 ||
               constant_scale->value() == 4 ||
@@ -879,7 +891,7 @@ namespace metajit {
             );
           }
         }
-      } else if (dynmatch(ShlInst, shift, b)) {
+      } else if (dynmatch(ShlInst, shift, single_use(b))) {
         if (dynmatch(Const, amount, shift->arg(1))) {
           if (a->is_named() && type_size(type) >= 4 &&
               amount->value() >= 1 && amount->value() <= 3) {
@@ -913,19 +925,15 @@ namespace metajit {
 
     void build_test(Value* cond) {
       assert(cond->type() == Type::Bool);
-      if (dynmatch(AndInst, and_inst, cond)) {
-        if (_use_counts.at(and_inst) == 1) {
-          _builder.test8(vreg(and_inst->arg(0)), vreg(and_inst->arg(1)));
-          return;
-        }
-      } else if (dynmatch(XorInst, xor_inst, cond)) {
-        if (_use_counts.at(xor_inst) == 1) {
-          _builder.cmp8(vreg(xor_inst->arg(0)), vreg(xor_inst->arg(1)));
-          return;
-        }
-      } else if (dynamic_cast<ResizeUInst*>(cond) || dynamic_cast<ResizeXInst*>(cond)) {
-        Inst* resize = (Inst*) cond;
-        if (dynmatch(ShrUInst, shift, resize->arg(0))) {
+      Inst* pred = single_use(cond);
+      if (dynmatch(AndInst, and_inst, pred)) {
+        _builder.test8(vreg(and_inst->arg(0)), vreg(and_inst->arg(1)));
+        return;
+      } else if (dynmatch(XorInst, xor_inst, pred)) {
+        _builder.cmp8(vreg(xor_inst->arg(0)), vreg(xor_inst->arg(1)));
+        return;
+      } else if (dynamic_cast<ResizeUInst*>(pred) || dynamic_cast<ResizeXInst*>(pred)) {
+        if (dynmatch(ShrUInst, shift, single_use(pred->arg(0)))) {
           if (dynmatch(Const, amount, shift->arg(1))) {
             if (amount->value() < 32 && amount->value() < type_width(shift->arg(0)->type())) {
               _builder.test32_imm(vreg(shift->arg(0)), uint64_t(1) << amount->value());
@@ -933,7 +941,7 @@ namespace metajit {
             }
           }
         }
-        _builder.test32_imm(vreg(resize->arg(0)), uint64_t(1));
+        _builder.test32_imm(vreg(pred->arg(0)), uint64_t(1));
         return;
       }
       _builder.test8_imm(vreg(cond), (uint64_t) 1);
@@ -942,7 +950,7 @@ namespace metajit {
     void build_cmp_eq(Value* a, Value* b) {
       if (dynmatch(Const, zero, b)) {
         if (zero->value() == 0) {
-          if (dynmatch(AndInst, masked, a)) {
+          if (dynmatch(AndInst, masked, single_use(a))) {
             if (dynmatch(Const, mask, masked->arg(1))) {
               if (type_size(a->type()) <= 4) {
                 _builder.test32_imm(vreg(masked->arg(0)), mask->value());
@@ -1012,8 +1020,7 @@ namespace metajit {
     }
 
     void build_cmov(Reg res, Type type, Value* cond, Reg then) {
-      if (cond->is_inst()) {
-        Inst* pred_inst = (Inst*) cond;
+      if (Inst* pred_inst = single_use(cond)) {
         if (dynamic_cast<EqInst*>(pred_inst) ||
             dynamic_cast<LtSInst*>(pred_inst) ||
             dynamic_cast<LtUInst*>(pred_inst)) {
@@ -1067,7 +1074,7 @@ namespace metajit {
     }
 
     X86Inst::Mem build_mem(Value* ptr, uint64_t offset) {
-      if (dynmatch(AddPtrInst, add_ptr, ptr); add_ptr && _use_counts.at(add_ptr) == 1) {
+      if (dynmatch(AddPtrInst, add_ptr, single_use(ptr))) {
         X86Inst::Mem mem = build_add_mem(Type::Ptr, add_ptr->ptr(), add_ptr->offset());
         uint64_t disp = offset + (int64_t) mem.disp;
         if (is_sext_imm32(Type::Int64, disp)) {
@@ -1084,11 +1091,8 @@ namespace metajit {
     }
 
     void build_store(X86Inst::Mem mem, Value* value) {
-      if (value->type() == Type::Bool && value->is_named() &&
-          _use_counts.at((NamedValue*) value) == 1) {
-        if (build_cmp_setcc(mem, value)) {
-          return;
-        }
+      if (value->type() == Type::Bool && build_cmp_setcc(mem, single_use(value))) {
+        return;
       }
 
       switch (value->type()) {
@@ -1269,12 +1273,12 @@ namespace metajit {
         }
       } else if (dynmatch(StoreInst, store, inst)) {
         X86Inst::Mem mem = build_mem(store->arg(0), store->offset());
-        if (dynmatch(AddInst, add, store->arg(1)); add && !store->is_volatile()) {
+        if (dynmatch(AddInst, add, single_use(store->arg(1))); add && !store->is_volatile()) {
           LoadInst* load_arg = nullptr;
           Value* other_arg = nullptr;
 
           #define find_load(load_index, other_index) \
-            if (dynmatch(LoadInst, load, add->arg(load_index))) { \
+            if (dynmatch(LoadInst, load, single_use(add->arg(load_index)))) { \
               bool exact_aliasing_matches = load->aliasing() == store->aliasing() && load->aliasing() < 0; \
               bool ptr_offset_matches = load->arg(0) == store->arg(0) && load->offset() == store->offset(); \
               if (!load->is_volatile() && _memory_deps.at(load) == _memory_deps.at(store) && (exact_aliasing_matches || ptr_offset_matches)) { \
@@ -1441,10 +1445,10 @@ namespace metajit {
       } else if (dynmatch(AndInst, and_inst, inst)) {
         auto [a, b] = commutative_args(inst);
         if (__builtin_cpu_supports("bmi")) {
-          if (dynamic_cast<Const*>(a) || is_not(b)) {
+          if (dynamic_cast<Const*>(a) || is_not(single_use(b))) {
             std::swap(a, b);
           }
-          if (XorInst* inversion = is_not(a)) {
+          if (XorInst* inversion = is_not(single_use(a))) {
             if (inst->type() == Type::Int64) {
               _builder.andn64(vreg(inst), vreg(inversion->arg(0)), vreg(b));
             } else {
@@ -1455,13 +1459,11 @@ namespace metajit {
         }
 
         if (dynmatch(Const, constant_b, b)) {
-          Inst* shift = dynamic_cast<ShrUInst*>(a);
-          if (!shift) {
-            shift = dynamic_cast<ShrSInst*>(a);
-          }
+          Inst* shift = single_use(a);
           uint64_t mask = constant_b->value();
           if (__builtin_cpu_supports("bmi") && mask && (mask & (mask + 1)) == 0 &&
-              shift && _use_counts.at(shift) == 1 && _vregs.at(shift).is_invalid()) {
+              (dynamic_cast<ShrUInst*>(shift) || dynamic_cast<ShrSInst*>(shift)) &&
+              _vregs.at(shift).is_invalid()) {
             if (dynmatch(Const, amount, shift->arg(1))) {
               size_t width = type_width(inst->type());
               size_t start = amount->value();
@@ -1842,9 +1844,7 @@ namespace metajit {
 
         _stack_offset_alloc.require_alignment(16);
       } else if (dynmatch(BranchInst, branch, inst)) {
-        if (branch->arg(0)->is_inst()) {
-          Inst* pred_inst = (Inst*) branch->arg(0);
-
+        if (Inst* pred_inst = single_use(branch->cond())) {
           bool is_negated = false;
           Block* true_block = branch->true_block();
           Block* false_block = branch->false_block();
