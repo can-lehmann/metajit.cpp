@@ -19,6 +19,21 @@
 
 #include "x86gen.hpp"
 
+#pragma push_macro("throw_error")
+#undef throw_error
+#ifdef __cpp_exceptions
+#define throw_error(Error, message, ...) { \
+  std::ostringstream message_stream; \
+  message_stream << message; \
+  throw Error(message_stream.str(), ##__VA_ARGS__); \
+}
+#else
+#define throw_error(Error, message, ...) { \
+  std::cerr << message << std::endl; \
+  std::abort(); \
+}
+#endif
+
 namespace metajit {
   inline ReentryClosures clone_with_reentry_points(Section* section,
                                                    const ReentryClosures& exits,
@@ -251,3 +266,5 @@ namespace metajit {
     OsrReentryFn entry() const { return _entry; }
   };
 }
+
+#pragma pop_macro("throw_error")
