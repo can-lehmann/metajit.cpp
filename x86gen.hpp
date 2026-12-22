@@ -534,6 +534,9 @@ namespace metajit {
       }
     }
 
+    size_t int_arg_count() const { return _arg_regs.size(); }
+    size_t float_arg_count() const { return sizeof(fp_arg_regs) / sizeof(fp_arg_regs[0]); }
+
     Reg int_arg(size_t index) const { return _arg_regs.at(index); }
     Reg float_arg(size_t index) const {
       return lwir::Span<const Reg>(fp_arg_regs, sizeof(fp_arg_regs) / sizeof(fp_arg_regs[0])).at(index);
@@ -683,7 +686,38 @@ namespace metajit {
     Stats _stats;
     #endif
     
+    void move_call_arg(Reg dst, Value* value) {
+      if (dynamic_cast<Const*>(value)) {
+        move(dst, vreg(value));
+        return;
+      }
+      switch (type_size(value->type())) {
+        case 1: _builder.movzx8to64(dst, vreg(value)); break;
+        case 2: _builder.movzx16to64(dst, vreg(value)); break;
+        default: move(dst, vreg(value)); break;
+      }
+    }
+
+    static size_t stack_arg_count(CallInst* call) {
+      if (call->callee() == Intrinsic::write_closure) {
+        return 0;
+      }
+      CallConvInfo info(call->call_conv());
+      size_t int_count = 0;
+      size_t float_count = 0;
+      for (size_t it = 1; it < call->args().size(); it++) {
+        if (is_float(call->arg(it)->type())) {
+          float_count++;
+        } else {
+          int_count++;
+        }
+      }
+      return int_count - std::min(int_count, info.int_arg_count()) +
+             float_count - std::min(float_count, info.float_arg_count());
+    }
+
     void memory_deps() {
+      size_t max_stack_args = 0;
       for (Block* block : *_section) {
         std::unordered_map<AliasingGroup, void*> last_store;
         void* last_clobber = block;
@@ -726,7 +760,12 @@ namespace metajit {
             } else {
               last_store[store->aliasing()] = store;
             }
-          } else if (dynmatch(CallInst, call, inst); call && call->has_side_effect()) {
+          } else if (dynmatch(CallInst, call, inst)) {
+            max_stack_args = std::max(max_stack_args, stack_arg_count(call));
+            if (!call->has_side_effect()) {
+              _memory_deps[inst] = nullptr;
+              continue;
+            }
             _memory_deps[inst] = (void*) block;
             last_write = call;
             if (call->aliasing() == 0) {
@@ -741,6 +780,9 @@ namespace metajit {
 
           #undef find_dep
         }
+      }
+      if (max_stack_args > 0) {
+        _stack_offset_alloc.alloc_bytes(8 * max_stack_args);
       }
     }
 
@@ -1827,20 +1869,35 @@ namespace metajit {
 
         assert(call->arg_count() >= 1);
 
-        lwir::Span<Reg> args = _builder.alloc_regs(call->args().size() - 1);
+        size_t stack_args = stack_arg_count(call);
+        assert(stack_args == 0 || !call->flags().has(CallFlags::MustTail));
+        lwir::Span<Reg> args = _builder.alloc_regs(call->args().size() - 1 - stack_args);
+        size_t arg_index = 0;
+        size_t stack_index = 0;
         size_t int_index = 0;
         size_t float_index = 0;
         for (size_t it = 1; it < call->args().size(); it++) {
           Type type = call->arg(it)->type();
           Reg preg;
+          if (is_float(type) ? float_index == info.float_arg_count() : int_index == info.int_arg_count()) {
+            X86Inst::Mem mem(fix_to_preg(vreg(), Reg::X86_RSP()), (int32_t) (8 * stack_index++));
+            if (type_size(type) < 4) {
+              Reg arg_reg = vreg(type);
+              move_call_arg(arg_reg, call->arg(it));
+              _builder.mov32_mem(mem, arg_reg);
+            } else {
+              build_store(mem, call->arg(it));
+            }
+            continue;
+          }
           if (is_float(type)) {
             preg = info.float_arg(float_index++);
           } else {
             preg = info.int_arg(int_index++);
           }
           Reg arg_reg = fix_to_preg(vreg(type), preg);
-          move(arg_reg, vreg(call->arg(it)));
-          args[it - 1] = arg_reg;
+          move_call_arg(arg_reg, call->arg(it));
+          args[arg_index++] = arg_reg;
         }
 
         RegClass ret_class = reg_class(call->type());

@@ -297,6 +297,37 @@ uint64_t test_call_default_mixed_types(bool b, uint8_t i8, uint16_t i16, uint32_
 }
 
 extern "C" __attribute__((noinline))
+uint64_t test_call_default_stack_args(uint64_t a, uint32_t b, uint64_t c, uint16_t d, uint64_t e, uint8_t f, uint32_t g, uint64_t h, uint8_t i) {
+  uint64_t result = 0;
+  for (uint64_t value : {a, (uint64_t) b, c, (uint64_t) d, e, (uint64_t) f, (uint64_t) g, h, (uint64_t) i}) {
+    result = result * 31 + value;
+  }
+  return result;
+}
+
+extern "C" __attribute__((noinline))
+uint64_t test_call_default_float_stack_args(double a, double b, double c, double d, double e, double f, double g, double h, double i, uint64_t j, float k) {
+  uint64_t result = j;
+  for (double value : {a, b, c, d, e, f, g, h, i}) {
+    uint64_t bits = 0;
+    memcpy(&bits, &value, sizeof(value));
+    result = result * 31 + bits;
+  }
+  uint32_t bits = 0;
+  memcpy(&bits, &k, sizeof(k));
+  return result * 31 + bits;
+}
+
+extern "C" [[clang::preserve_none]] __attribute__((noinline))
+uint64_t test_call_preserve_none_stack_args(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f, uint64_t g, uint64_t h, uint64_t i, uint64_t j, uint64_t k, uint64_t l, uint64_t m, uint64_t n) {
+  uint64_t result = 0;
+  for (uint64_t value : {a, b, c, d, e, f, g, h, i, j, k, l, m, n}) {
+    result = result * 31 + value;
+  }
+  return result;
+}
+
+extern "C" __attribute__((noinline))
 void* test_call_default_ptr_id(void* ptr) {
   return ptr;
 }
@@ -570,6 +601,76 @@ void test_call(DiffTestSuite& suite) {
       CallConv::Default
     );
     data.output(result);
+  });
+
+  suite.diff_test("call_default_stack_args").aot(false).interpreter(false).run([](Builder& builder, TestData& data) {
+    std::vector<Value*> args;
+    for (Type type : {Type::Int64, Type::Int32, Type::Int64, Type::Int16, Type::Int64, Type::Int8, Type::Int32, Type::Int64, Type::Int8}) {
+      args.push_back(data.input(type));
+    }
+    Value* callee = builder.build_const(Type::Ptr, (uint64_t)(void*) test_call_default_stack_args);
+    data.output(builder.build_call(callee, Type::Int64, args, CallConv::Default));
+  });
+
+  suite.diff_test("call_default_stack_args_spill").aot(false).interpreter(false).run([](Builder& builder, TestData& data) {
+    std::vector<Value*> live;
+    for (size_t it = 0; it < 24; it++) {
+      live.push_back(builder.build_mul(data.input(Type::Int64), builder.build_const(Type::Int64, 2 * it + 3)));
+    }
+    Value* alloca = builder.build_alloca(8, 8);
+    builder.build_store(alloca, live[0], AliasingGroup(0), 0);
+    Value* callee = builder.build_const(Type::Ptr, (uint64_t)(void*) test_call_default_stack_args);
+    for (size_t call = 0; call < 2; call++) {
+      std::vector<Value*> args;
+      for (Type type : {Type::Int64, Type::Int32, Type::Int64, Type::Int16, Type::Int64, Type::Int8, Type::Int32, Type::Int64, Type::Int8}) {
+        args.push_back(builder.build_resize_x(live[args.size() + 9 * call], type));
+      }
+      data.output(builder.build_call(callee, Type::Int64, args, CallConv::Default));
+    }
+    for (Value* value : live) {
+      data.output(value);
+    }
+    data.output(builder.build_load(alloca, Type::Int64, LoadFlags::None, AliasingGroup(0), 0));
+  });
+
+  suite.diff_test("call_default_float_stack_args").aot(false).interpreter(false).run([](Builder& builder, TestData& data) {
+    std::vector<Value*> args;
+    for (size_t it = 0; it < 9; it++) {
+      args.push_back(data.input(Type::Float64));
+    }
+    args.push_back(data.input(Type::Int64));
+    args.push_back(data.input(Type::Float32));
+    Value* callee = builder.build_const(Type::Ptr, (uint64_t)(void*) test_call_default_float_stack_args);
+    data.output(builder.build_call(callee, Type::Int64, args, CallConv::Default));
+  });
+
+  suite.diff_test("call_preserve_none_stack_args").aot(false).interpreter(false).run([](Builder& builder, TestData& data) {
+    std::vector<Value*> args;
+    for (size_t it = 0; it < 14; it++) {
+      args.push_back(data.input(Type::Int64));
+    }
+    Value* callee = builder.build_const(Type::Ptr, (uint64_t)(void*) test_call_preserve_none_stack_args);
+    data.output(builder.build_call(callee, Type::Int64, args, CallConv::PreserveNone));
+  });
+
+  suite.diff_test("call_default_extends_small_args").aot(false).interpreter(false).run([](Builder& builder, TestData& data) {
+    Value* a = data.input(Type::Int64);
+    Value* b = data.input(Type::Int64);
+    Value* value = builder.build_mul(a, b);
+    Value* ptr = builder.build_const(Type::Ptr, (uint64_t)(void*) &test_call_ptr_anchor);
+    Value* callee = builder.build_const(Type::Ptr, (uint64_t)(void*) test_call_default_mixed_types);
+    data.output(builder.build_call(
+      callee,
+      Type::Int64,
+      std::vector<Value*>({
+        builder.build_eq(a, b),
+        builder.build_resize_x(value, Type::Int8),
+        builder.build_resize_x(value, Type::Int16),
+        builder.build_resize_x(value, Type::Int32),
+        ptr
+      }),
+      CallConv::Default
+    ));
   });
 
   suite.diff_test("call_default_ptr_ret").aot(false).interpreter(false).run([](Builder& builder, TestData& data) {

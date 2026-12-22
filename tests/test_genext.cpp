@@ -136,8 +136,10 @@ int main(int argc, char** argv) {
 
   GenExtTestSuite suite("tests/output/test_genext", argc, argv);
 
-  for (bool record_replay : {false, true}) {
+  for (size_t mode = 0; mode < 4; mode++) {
+    bool record_replay = mode & 1;
     suite.set_record_replay(record_replay);
+    suite.set_x86_genext(mode & 2);
 
     suite.gen_ext_test("loop").run([](Builder& builder, TraceTestData& data) {
       Value* limit = builder.build_add(

@@ -416,6 +416,12 @@ namespace metajit {
           args
         );
 
+        for (size_t it = 1; it < call->arg_count(); it++) {
+          if (type_size(call->arg(it)->type()) < 4) {
+            call_inst->addParamAttr(it - 1, llvm::Attribute::ZExt);
+          }
+        }
+
         if (call->call_conv() == CallConv::PreserveNone) {
           call_inst->setCallingConv(llvm::CallingConv::PreserveNone);
         }
