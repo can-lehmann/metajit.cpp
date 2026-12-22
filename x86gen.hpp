@@ -1122,6 +1122,12 @@ namespace metajit {
           case 8: _builder.mov64(vreg(inst), vreg(ptr_to_int->arg(0))); break;
           default: assert(false && "Unsupported pointer conversion type");
         }
+      } else if (dynmatch(BitCastInst, bit_cast, inst)) {
+        if (is_float(bit_cast->type())) {
+          _builder.movq(vreg(inst), vreg(bit_cast->arg(0)));
+        } else {
+          _builder.movq_to_gp(vreg(inst), vreg(bit_cast->arg(0)));
+        }
       } else if (dynmatch(SelectInst, select, inst)) {
         if (is_float(select->type())) {
           Reg res = vreg();
