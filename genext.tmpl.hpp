@@ -837,7 +837,8 @@ namespace metajit {
     }
 
     Value* is_const(Value* value, bool allow_overapproximation = false) {
-      if (dynamic_cast<Const*>(value) || dynamic_cast<Poison*>(value) || dynamic_cast<Intrinsic*>(value)) {
+      if (dynamic_cast<Const*>(value) || dynamic_cast<Poison*>(value) ||
+          dynamic_cast<Intrinsic*>(value) || dynamic_cast<Symbol*>(value)) {
         return _builder.build_const(Type::Bool, 1);
       } else if (value->is_named()) {
         Value* is_const = _is_const.at((NamedValue*) value);

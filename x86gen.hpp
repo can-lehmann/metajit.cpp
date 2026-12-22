@@ -705,7 +705,7 @@ namespace metajit {
             } else {
               last_store[store->aliasing()] = store;
             }
-          } else if (dynmatch(CallInst, call, inst)) {
+          } else if (dynmatch(CallInst, call, inst); call && call->has_side_effect()) {
             _memory_deps[inst] = (void*) block;
             last_write = call;
             if (call->aliasing() == 0) {

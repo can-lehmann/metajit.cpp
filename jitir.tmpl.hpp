@@ -1089,10 +1089,12 @@ namespace metajit {
   }
 
   bool Inst::has_side_effect() const {
+    if (dynmatch(const CallInst, call, this)) {
+      return !call->flags().has(CallFlags::Pure) || call->flags().has(CallFlags::MustTail);
+    }
     return is_volatile() ||
            dynamic_cast<const StoreInst*>(this) ||
-           dynamic_cast<const CondStoreInst*>(this) ||
-           dynamic_cast<const CallInst*>(this);
+           dynamic_cast<const CondStoreInst*>(this);
   }
 
   bool Inst::could_trap() const {
@@ -2389,7 +2391,7 @@ namespace metajit {
                         CallConv call_conv = CallConv::Default,
                         CallFlags call_flags = CallFlags::None,
                         AliasingGroup aliasing = 0) {
-      if (!_guard_success) {
+      if (!_guard_success && !call_flags.has(CallFlags::Pure)) {
         invalidate_memory_for_unknown_write(aliasing);
       }
       return Builder::build_call(callee, args, type, call_conv, call_flags, aliasing);
@@ -3485,7 +3487,7 @@ namespace metajit {
             } else {
               forget_possibly_read_stores(cond_load);
             }
-          } else if (dynamic_cast<CallInst*>(inst)) {
+          } else if (dynamic_cast<CallInst*>(inst) && inst->has_side_effect()) {
             mark_stores_live();
           }
         }
@@ -5644,7 +5646,7 @@ namespace metajit {
       for (Block* block : *loop->chain()) {
         for (Inst* inst : *block) {
           if (dynmatch(StoreInst, store, inst);
-              dynamic_cast<CallInst*>(inst) || dynamic_cast<CondStoreInst*>(inst) ||
+              (dynamic_cast<CallInst*>(inst) && inst->has_side_effect()) || dynamic_cast<CondStoreInst*>(inst) ||
               (store && store->aliasing() == 0)) {
             // Conservative: calls can touch memory backing promoted aliases.
             return;
@@ -5764,8 +5766,8 @@ namespace metajit {
             } else if (store->aliasing() == 0) {
               has_unknown_memory_write = true;
             }
-          } else if (dynamic_cast<CallInst*>(inst) || dynamic_cast<CondStoreInst*>(inst) ||
-                     is_lifetime_marker(inst)) {
+          } else if ((dynamic_cast<CallInst*>(inst) && inst->has_side_effect()) ||
+                     dynamic_cast<CondStoreInst*>(inst) || is_lifetime_marker(inst)) {
             has_unknown_memory_write = true;
           }
         }
@@ -6292,7 +6294,8 @@ namespace metajit {
     }
 
     size_t at(Value* value) const {
-      if (dynamic_cast<Const*>(value) || dynamic_cast<Intrinsic*>(value) || dynamic_cast<Poison*>(value)) {
+      if (dynamic_cast<Const*>(value) || dynamic_cast<Intrinsic*>(value) ||
+          dynamic_cast<Poison*>(value) || dynamic_cast<Symbol*>(value)) {
         return ALWAYS;
       } else if (value->is_named()) {
         return _groups.at((NamedValue*) value);
@@ -6700,6 +6703,7 @@ namespace metajit {
              !dynamic_cast<LoadInst*>(inst) &&
              !dynamic_cast<CondLoadInst*>(inst) &&
              !dynamic_cast<AllocaInst*>(inst) &&
+             !dynamic_cast<CallInst*>(inst) &&
              !dynamic_cast<FreezeInst*>(inst) &&
              !dynamic_cast<PromoteInst*>(inst) &&
              !dynamic_cast<AssumeConstInst*>(inst) &&
@@ -7015,7 +7019,7 @@ namespace metajit {
           dynmatch(StoreInst, store, inst);
           dynmatch(CallInst, call, inst);
           dynmatch(CondStoreInst, cond_store, inst);
-          if ((store && store->aliasing() == 0) || (call && call->aliasing() == 0) ||
+          if ((store && store->aliasing() == 0) || (call && call->has_side_effect() && call->aliasing() == 0) ||
               (cond_store && cond_store->aliasing() == 0) || is_lifetime_marker(inst)) {
             invalidate_all_loads();
             last_stores.clear();
@@ -7036,7 +7040,7 @@ namespace metajit {
               }
             }
             loads = std::move(remaining_loads);
-          } else if (call) {
+          } else if (call && call->has_side_effect()) {
             last_stores.erase(0);
             last_stores.erase(call->aliasing());
             invalidate_loads(0);
