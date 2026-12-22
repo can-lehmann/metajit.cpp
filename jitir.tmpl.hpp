@@ -7018,9 +7018,8 @@ namespace metajit {
 
           dynmatch(StoreInst, store, inst);
           dynmatch(CallInst, call, inst);
-          bool call_may_write = call && call->has_side_effect();
           dynmatch(CondStoreInst, cond_store, inst);
-          if ((store && store->aliasing() == 0) || (call_may_write && call->aliasing() == 0) ||
+          if ((store && store->aliasing() == 0) || (call && call->has_side_effect() && call->aliasing() == 0) ||
               (cond_store && cond_store->aliasing() == 0) || is_lifetime_marker(inst)) {
             invalidate_all_loads();
             last_stores.clear();
@@ -7041,7 +7040,7 @@ namespace metajit {
               }
             }
             loads = std::move(remaining_loads);
-          } else if (call_may_write) {
+          } else if (call && call->has_side_effect()) {
             last_stores.erase(0);
             last_stores.erase(call->aliasing());
             invalidate_loads(0);
