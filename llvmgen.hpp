@@ -320,6 +320,8 @@ namespace metajit {
         }, [&]() {}, "cond_store_");
         return nullptr;
       } else if (dynmatch(AllocaInst, alloca, inst)) {
+        llvm::IRBuilderBase::InsertPointGuard guard(_builder);
+        _builder.SetInsertPoint(_function->getEntryBlock().getTerminator());
         llvm::AllocaInst* llvm_alloca;
         if (_alloca_types.find(alloca) != _alloca_types.end() && _alloca_types.at(alloca) != Type::Void) {
           llvm_alloca = _builder.CreateAlloca(emit_type(_alloca_types.at(alloca)));
