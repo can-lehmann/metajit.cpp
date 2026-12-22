@@ -2035,6 +2035,13 @@ namespace metajit {
 
         // Add pseudo uses after loops
         if (x86block->loop()) {
+          for (size_t it = x86block->name() + 1; it <= x86block->loop()->name(); it++) {
+            X86Block* inner_end = _blocks[it]->loop();
+            if (inner_end && inner_end->name() > x86block->loop()->name()) {
+              x86block->set_loop(inner_end);
+            }
+          }
+
           // We added an extra block at the end, so this should always be the case
           assert(x86block->loop()->name() + 1 < _blocks.size());
           X86Block* after_end = _blocks[x86block->loop()->name() + 1];
