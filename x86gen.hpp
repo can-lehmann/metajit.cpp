@@ -916,7 +916,8 @@ namespace metajit {
           _builder.cmp8(vreg(xor_inst->arg(0)), vreg(xor_inst->arg(1)));
           return;
         }
-      } else if (dynmatch(ResizeXInst, resize, cond)) {
+      } else if (dynamic_cast<ResizeUInst*>(cond) || dynamic_cast<ResizeXInst*>(cond)) {
+        Inst* resize = (Inst*) cond;
         if (dynmatch(ShrUInst, shift, resize->arg(0))) {
           if (dynmatch(Const, amount, shift->arg(1))) {
             if (amount->value() < 32 && amount->value() < type_width(shift->arg(0)->type())) {
