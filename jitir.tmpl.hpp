@@ -6213,7 +6213,11 @@ namespace metajit {
         for (Block* block : *section) {
           for (Inst* inst : *block) {
             if (dynmatch(PromoteInst, promote, inst)) {
-              _groups[inst] = ALWAYS;
+              if (is_float(promote->type())) {
+                _groups[inst] = at(promote->arg(0));
+              } else {
+                _groups[inst] = ALWAYS;
+              }
             } else if (dynmatch(AssumeConstInst, assume_const, inst)) {
               _groups[inst] = ALWAYS;
             } else if (dynmatch(LoadInst, load, inst)) {

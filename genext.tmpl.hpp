@@ -858,6 +858,9 @@ namespace metajit {
       // argument being a poison value. the result of this method must not be
       // poison.
       if (dynamic_cast<PromoteInst*>(inst)) {
+        if (is_float(inst->type())) {
+          return is_const(inst->arg(0));
+        }
         return _builder.build_const(Type::Bool, 1);
       } else if (dynamic_cast<AssumeConstInst*>(inst)) {
         return _builder.build_const(Type::Bool, 1);
@@ -1030,12 +1033,18 @@ namespace metajit {
           _builder.build_const(Type::Ptr, (uint64_t)(void*) _false_const)
         );
       }
+      Value* bits = nullptr;
+      if (value->type() == Type::Ptr) {
+        bits = _builder.build_ptr_to_int(value, Type::Int64);
+      } else {
+        bits = _builder.build_resize_u(value, Type::Int64);
+      }
       return _builder.build_call(
         _syms.build_const_fast, Type::Ptr,
         {
           _jitir_builder,
           _builder.build_const(Type::Int32, (uint64_t)value->type()),
-          _builder.build_resize_u(value, Type::Int64)
+          bits
         }
       );
     }
@@ -1164,7 +1173,7 @@ namespace metajit {
         Type::Ptr,
         [&]() -> Value* {
           if (dynmatch(PromoteInst, promote, inst)) {
-            if (is_int_or_bool(promote->type()) && !_binding_time_groups.is_static(promote->arg(0))) {
+            if (!is_float(promote->type()) && !_binding_time_groups.is_static(promote->arg(0))) {
               return emit_branch(
                 is_const(promote->arg(0)),
                 Type::Ptr,
@@ -1282,7 +1291,7 @@ namespace metajit {
         });
 
         std::vector<ActionGroup*> const_deps;
-        if (!dynamic_cast<PromoteInst*>(inst) &&
+        if ((!dynamic_cast<PromoteInst*>(inst) || is_float(inst->type())) &&
             !dynamic_cast<AssumeConstInst*>(inst)) {
           const_deps.push_back(emit_group);
           for (Value* arg : inst->args()) {
