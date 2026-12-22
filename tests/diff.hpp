@@ -781,7 +781,8 @@ namespace metajit {
                                          bool record_replay = false,
                                          size_t static_sample_count = 16,
                                          size_t dynamic_sample_count = 64,
-                                         std::optional<std::pair<size_t, size_t>> expected_guards = std::nullopt) {
+                                         std::optional<std::pair<size_t, size_t>> expected_guards = std::nullopt,
+                                         bool x86_genext = false) {
       
       section->autoname();
 
@@ -854,7 +855,9 @@ namespace metajit {
       LLVMCodeGen::run(genext_section, genext_module.get(), "genext_func");
       if (record_replay) {
         LLVMCodeGen::run(record_section, genext_module.get(), "record_func");
+        genext_module->getFunction("record_func")->setCallingConv(llvm::CallingConv::PreserveNone);
       }
+      genext_module->getFunction("genext_func")->setCallingConv(llvm::CallingConv::PreserveNone);
       LLVMCodeGen::run(reentry_section, genext_module.get(), "reentry_func");
       if (llvm::Function* reentry_func_llvm = genext_module->getFunction("reentry_func")) {
         reentry_func_llvm->setCallingConv(llvm::CallingConv::PreserveNone);
@@ -888,10 +891,10 @@ namespace metajit {
         std::make_unique<llvm::LLVMContext>()
       )));
 
-      using GenExtFunc = void(*)(uint8_t*, void*, void*);
+      using GenExtFunc = void(* [[clang::preserve_none]])(uint8_t*, void*, void*);
 
-      using RecordFunc = void(*)(uint8_t*, RecordTape::Tape*);
-      using ReplayGenExtFunc = void(*)(uint8_t*, void*, uint8_t**, void*);
+      using RecordFunc = void(* [[clang::preserve_none]])(uint8_t*, RecordTape::Tape*);
+      using ReplayGenExtFunc = void(* [[clang::preserve_none]])(uint8_t*, void*, uint8_t**, void*);
 
       GenExtFunc genext_func = nullptr;
       RecordFunc record_func = nullptr;
@@ -901,6 +904,24 @@ namespace metajit {
         replay_genext_func = ExitOnErr(jit->lookup("genext_func")).toPtr<ReplayGenExtFunc>();
       } else {
         genext_func = ExitOnErr(jit->lookup("genext_func")).toPtr<GenExtFunc>();
+      }
+
+      CodeHeap heap;
+      if (x86_genext) {
+        SymbolMap symbols;
+        metajit::map_symbols(symbols);
+        std::vector<Reg> arg_regs = {Reg::X86_R12(), Reg::X86_R13(), Reg::X86_R14(), Reg::X86_R15()};
+        OrderBlocks::run(genext_section, BlockOrdering::Natural);
+        X86CodeGen genext_codegen(genext_section, arg_regs, X86CodeGen::Mode::JIT, symbols);
+        void* genext_code = genext_codegen.deploy(heap);
+        if (record_replay) {
+          OrderBlocks::run(record_section, BlockOrdering::Natural);
+          X86CodeGen record_codegen(record_section, arg_regs, X86CodeGen::Mode::JIT, symbols);
+          record_func = (RecordFunc) record_codegen.deploy(heap);
+          replay_genext_func = (ReplayGenExtFunc) genext_code;
+        } else {
+          genext_func = (GenExtFunc) genext_code;
+        }
       }
 
       void* reentry_func = ExitOnErr(jit->lookup("reentry_func")).toPtr<void*>();
@@ -1082,6 +1103,7 @@ namespace metajit {
     private:
       std::string _output_path;
       bool _record_replay = false;
+      bool _x86_genext = false;
       size_t _static_sample_count = 16;
       size_t _dynamic_sample_count = 64;
       std::optional<std::pair<size_t, size_t>> _expected_guards;
@@ -1102,6 +1124,11 @@ namespace metajit {
 
       GenExtTest&& record_replay(bool record_replay) && {
         _record_replay = record_replay;
+        return std::move(*this);
+      }
+
+      GenExtTest&& x86_genext(bool x86_genext) && {
+        _x86_genext = x86_genext;
         return std::move(*this);
       }
 
@@ -1134,7 +1161,8 @@ namespace metajit {
             _record_replay,
             _static_sample_count,
             _dynamic_sample_count,
-            _expected_guards
+            _expected_guards,
+            _x86_genext
           );
 
           delete section;
@@ -1146,12 +1174,17 @@ namespace metajit {
     private:
       std::string _output_path;
       bool _record_replay = false;
+      bool _x86_genext = false;
     public:
       GenExtTestSuite(const std::string& output_path, int argc = 0, char** argv = nullptr):
         unittest::Suite(argc, argv), _output_path(output_path) {}
       
       void set_record_replay(bool record_replay) {
         _record_replay = record_replay;
+      }
+
+      void set_x86_genext(bool x86_genext) {
+        _x86_genext = x86_genext;
       }
 
       GenExtTest gen_ext_test(const std::string& name) {
@@ -1162,7 +1195,10 @@ namespace metajit {
         } else {
           stream << ".direct";
         }
-        return GenExtTest(stream.str(), _output_path).suite(*this).record_replay(_record_replay);
+        if (_x86_genext) {
+          stream << ".x86";
+        }
+        return GenExtTest(stream.str(), _output_path).suite(*this).record_replay(_record_replay).x86_genext(_x86_genext);
       }
     };
 
