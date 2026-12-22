@@ -686,6 +686,18 @@ namespace metajit {
     Stats _stats;
     #endif
     
+    void move_call_arg(Reg dst, Value* value) {
+      if (dynamic_cast<Const*>(value)) {
+        move(dst, vreg(value));
+        return;
+      }
+      switch (type_size(value->type())) {
+        case 1: _builder.movzx8to64(dst, vreg(value)); break;
+        case 2: _builder.movzx16to64(dst, vreg(value)); break;
+        default: move(dst, vreg(value)); break;
+      }
+    }
+
     static size_t stack_arg_count(CallInst* call) {
       if (call->callee() == Intrinsic::write_closure) {
         return 0;
@@ -1868,8 +1880,14 @@ namespace metajit {
           Type type = call->arg(it)->type();
           Reg preg;
           if (is_float(type) ? float_index == info.float_arg_count() : int_index == info.int_arg_count()) {
-            Reg rsp = fix_to_preg(vreg(), Reg::X86_RSP());
-            build_store(X86Inst::Mem(rsp, (int32_t) (8 * stack_index++)), call->arg(it));
+            X86Inst::Mem mem(fix_to_preg(vreg(), Reg::X86_RSP()), (int32_t) (8 * stack_index++));
+            if (type_size(type) < 4) {
+              Reg arg_reg = vreg(type);
+              move_call_arg(arg_reg, call->arg(it));
+              _builder.mov32_mem(mem, arg_reg);
+            } else {
+              build_store(mem, call->arg(it));
+            }
             continue;
           }
           if (is_float(type)) {
@@ -1878,7 +1896,7 @@ namespace metajit {
             preg = info.int_arg(int_index++);
           }
           Reg arg_reg = fix_to_preg(vreg(type), preg);
-          move(arg_reg, vreg(call->arg(it)));
+          move_call_arg(arg_reg, call->arg(it));
           args[arg_index++] = arg_reg;
         }
 

@@ -17,8 +17,7 @@
 #include "../tv.hpp"
 #include "diff.hpp"
 
-// Predefined call targets for fuzzing. All return uint64_t and take 32-bit or
-// 64-bit args, since smaller args would have to be extended by the caller.
+// Predefined call targets for fuzzing. All return uint64_t.
 extern "C" __attribute__((noinline))
 uint64_t fuzzer_call_1(uint64_t a) { return a * 2654435761ULL; }
 
@@ -29,7 +28,7 @@ extern "C" __attribute__((noinline))
 uint64_t fuzzer_call_3(uint64_t a, uint64_t b, uint64_t c) { return (a ^ b) + c; }
 
 extern "C" __attribute__((noinline))
-uint64_t fuzzer_call_7(uint64_t a, uint32_t b, uint32_t c, uint32_t d, uint64_t e, uint32_t f, uint32_t g) {
+uint64_t fuzzer_call_7(uint64_t a, uint8_t b, uint16_t c, uint32_t d, uint64_t e, uint32_t f, uint8_t g) {
   uint64_t result = 0;
   for (uint64_t value : {a, (uint64_t) b, (uint64_t) c, (uint64_t) d, e, (uint64_t) f, (uint64_t) g}) {
     result = result * 31 + value;
@@ -38,7 +37,7 @@ uint64_t fuzzer_call_7(uint64_t a, uint32_t b, uint32_t c, uint32_t d, uint64_t 
 }
 
 extern "C" __attribute__((noinline))
-uint64_t fuzzer_call_10(uint32_t a, uint64_t b, uint32_t c, uint64_t d, uint32_t e, uint64_t f, uint64_t g, uint32_t h, uint32_t i, uint32_t j) {
+uint64_t fuzzer_call_10(uint32_t a, uint64_t b, uint8_t c, uint64_t d, uint16_t e, uint64_t f, uint64_t g, uint16_t h, uint32_t i, uint8_t j) {
   uint64_t result = 0;
   for (uint64_t value : {(uint64_t) a, b, (uint64_t) c, d, (uint64_t) e, f, g, (uint64_t) h, (uint64_t) i, (uint64_t) j}) {
     result = result * 31 + value;
@@ -56,12 +55,12 @@ static const FuzzerCallTarget fuzzer_call_targets[] = {
   { (void*) fuzzer_call_2, {metajit::Type::Int64, metajit::Type::Int64} },
   { (void*) fuzzer_call_3, {metajit::Type::Int64, metajit::Type::Int64, metajit::Type::Int64} },
   { (void*) fuzzer_call_7, {
-    metajit::Type::Int64, metajit::Type::Int32, metajit::Type::Int32, metajit::Type::Int32,
-    metajit::Type::Int64, metajit::Type::Int32, metajit::Type::Int32
+    metajit::Type::Int64, metajit::Type::Int8, metajit::Type::Int16, metajit::Type::Int32,
+    metajit::Type::Int64, metajit::Type::Int32, metajit::Type::Int8
   } },
   { (void*) fuzzer_call_10, {
-    metajit::Type::Int32, metajit::Type::Int64, metajit::Type::Int32, metajit::Type::Int64, metajit::Type::Int32,
-    metajit::Type::Int64, metajit::Type::Int64, metajit::Type::Int32, metajit::Type::Int32, metajit::Type::Int32
+    metajit::Type::Int32, metajit::Type::Int64, metajit::Type::Int8, metajit::Type::Int64, metajit::Type::Int16,
+    metajit::Type::Int64, metajit::Type::Int64, metajit::Type::Int16, metajit::Type::Int32, metajit::Type::Int8
   } },
 };
 
