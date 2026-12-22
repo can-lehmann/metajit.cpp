@@ -497,6 +497,15 @@ jitir = IR(
                 "is_int(type)"
             ]
         ),
+        Inst("BitCast",
+            args = [Arg("a"), Arg("type", Type("Type"))],
+            type = "type",
+            type_checks = [
+                "(is_int(a->type()) && is_float(type)) || (is_float(a->type()) && is_int(type))",
+                "type_size(a->type()) == type_size(type)"
+            ],
+            doc = "Reinterpret the bits of an integer as a floating-point value of the same width, or vice versa."
+        ),
         Inst("Load",
             args = [
                 Arg("ptr", getter=Getter.Always),
