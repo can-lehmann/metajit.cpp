@@ -225,6 +225,16 @@ namespace metajit {
     return uint64_t(int64_t(value << shift) >> std::min<uint64_t>(shift + count, 63)) & type_mask(type);
   }
 
+  inline uint64_t div_s(Type type, uint64_t a, uint64_t b) {
+    uint64_t shift = 64 - type_width(type);
+    return uint64_t((int64_t(a << shift) >> shift) / (int64_t(b << shift) >> shift)) & type_mask(type);
+  }
+
+  inline uint64_t mod_s(Type type, uint64_t a, uint64_t b) {
+    uint64_t shift = 64 - type_width(type);
+    return uint64_t((int64_t(a << shift) >> shift) % (int64_t(b << shift) >> shift)) & type_mask(type);
+  }
+
   inline bool lt_s(Type type, uint64_t a, uint64_t b) {
     uint64_t shift = 64 - type_width(type);
     return int64_t(a << shift) < int64_t(b << shift);
@@ -1813,10 +1823,6 @@ namespace metajit {
       return build_promote(a);
     }
 
-    Value* fold_popcount(Value* a) {
-      return build_popcount(a);
-    }
-
   };
 
   struct Pointer {
@@ -2109,6 +2115,18 @@ namespace metajit {
 
     Value* build_mod_u(Value* a, Value* b) {
       return Builder::fold_mod_u(a, b);
+    }
+
+    Value* build_popcount(Value* a) {
+      return Builder::fold_popcount(a);
+    }
+
+    Value* build_clz(Value* a) {
+      return Builder::fold_clz(a);
+    }
+
+    Value* build_bit_reverse(Value* a) {
+      return Builder::fold_bit_reverse(a);
     }
 
     Value* build_select(Value* cond, Value* true_value, Value* false_value) {

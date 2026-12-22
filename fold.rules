@@ -148,6 +148,10 @@ mul_high_u_power_of_two: MulHighU(x: T, C)
     Cshift = width(T) - ctz(C)
     => ShrU(x, Cshift)
 
+popcount_constant: Popcount(C)
+    Ccount = popcount(C)
+    => Ccount
+
 clz_constant: Clz(C)
     Ccount = clz(C)
     => Ccount
@@ -269,12 +273,22 @@ bit_reverse_shr_u_reverse: BitReverse(ShrU(BitReverse(x), y))
     => Shl(x, y)
 
 
+div_s_constants: DivS(C1, C2)
+    check C2 != 0 and C2 != -1
+    C = div_s(C1, C2)
+    => C
+
 div_s_one: DivS(x, 1)
     => x
 
 div_s_neg_one: DivS(x, -1)
     => Sub(0, x)
 
+
+div_u_constants: DivU(C1, C2)
+    check C2 != 0
+    C = C1 // C2
+    => C
 
 div_u_max: DivU(x: T, -1)
     => ResizeU(Eq(x, -1)): T
@@ -285,6 +299,11 @@ div_u_power_of_two: DivU(x, C)
     => ShrU(x, Cshift)
 
 
+mod_s_constants: ModS(C1, C2)
+    check C2 != 0 and C2 != -1
+    C = mod_s(C1, C2)
+    => C
+
 mod_s_one: ModS(x, 1)
     => 0
 
@@ -293,6 +312,11 @@ mod_s_neg_one: ModS(x, -1)
 
 
 # ModU
+
+mod_u_constants: ModU(C1, C2)
+    check C2 != 0
+    C = C1 % C2
+    => C
 
 mod_u_max: ModU(x, -1)
     => Select(Eq(x, -1), 0, x)
@@ -853,6 +877,12 @@ borrow_bit_extended_complement_resizeu: ResizeU(ShrU(Add(Add(Or(ResizeU(Xor(y: S
 
 
 # ResizeS
+
+resize_s_constant: ResizeS(C: S): T
+    where width(S) < width(T)
+    Cshift = width(T) - width(S)
+    Cresult = shr_s(bits(C, T) << Cshift, Cshift)
+    => Cresult
 
 resize_s_identity: ResizeS(x: T): T
     => x
