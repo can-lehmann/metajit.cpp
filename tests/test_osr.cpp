@@ -227,7 +227,7 @@ int main(int argc, char** argv) {
         }
         Interpreter::Bits(capture.value->type(), false, raw).store(buffer + capture.offset);
       }
-      OsrResume::entry(buffer);
+      resume.entry()(buffer);
       unittest_assert(mem[2] == (cond_value ? 1005u + 2u : 1005u - 2u));
     }
     unittest_assert(plan->comp != nullptr);
@@ -324,7 +324,7 @@ int main(int argc, char** argv) {
         }
         Interpreter::Bits(capture.value->type(), false, raw).store(buffer + capture.offset);
       }
-      OsrResume::entry(buffer);
+      resume.entry()(buffer);
       unittest_assert(mem[2] == (cond_value ? 6u : 7u));
       unittest_assert(mem[4] == 1u);
     }
