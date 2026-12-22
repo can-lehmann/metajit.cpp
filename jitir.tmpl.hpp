@@ -225,6 +225,16 @@ namespace metajit {
     return uint64_t(int64_t(value << shift) >> std::min<uint64_t>(shift + count, 63)) & type_mask(type);
   }
 
+  inline uint64_t div_s(Type type, uint64_t a, uint64_t b) {
+    uint64_t shift = 64 - type_width(type);
+    return uint64_t((int64_t(a << shift) >> shift) / (int64_t(b << shift) >> shift)) & type_mask(type);
+  }
+
+  inline uint64_t mod_s(Type type, uint64_t a, uint64_t b) {
+    uint64_t shift = 64 - type_width(type);
+    return uint64_t((int64_t(a << shift) >> shift) % (int64_t(b << shift) >> shift)) & type_mask(type);
+  }
+
   inline bool lt_s(Type type, uint64_t a, uint64_t b) {
     uint64_t shift = 64 - type_width(type);
     return int64_t(a << shift) < int64_t(b << shift);
@@ -1089,11 +1099,13 @@ namespace metajit {
   }
 
   bool Inst::has_side_effect() const {
+    if (dynmatch(const CallInst, call, this)) {
+      return !call->flags().has(CallFlags::Pure) || call->flags().has(CallFlags::MustTail);
+    }
     return is_volatile() ||
            dynamic_cast<const StoreInst*>(this) ||
            dynamic_cast<const CondStoreInst*>(this) ||
-           dynamic_cast<const ReentryPointInst*>(this) ||
-           dynamic_cast<const CallInst*>(this);
+           dynamic_cast<const ReentryPointInst*>(this);
   }
 
   bool Inst::could_trap() const {
@@ -1700,8 +1712,17 @@ namespace metajit {
       return build_resize_x(a, type);
     }
 
-    Value* fold_ptr_to_int(Value* a, Type type) {
-      return build_ptr_to_int(a, type);
+    Value* fold_bit_cast(Value* a, Type type) {
+      if (a->type() == type) {
+        return a;
+      }
+      if (dynmatch(Const, constant, a)) {
+        return build_const(type, constant->value());
+      }
+      if (dynmatch(BitCastInst, bit_cast, a)) {
+        return fold_bit_cast(bit_cast->arg(0), type);
+      }
+      return build_bit_cast(a, type);
     }
 
     Value* fold_shl(Value* a, size_t shift) {
@@ -1801,10 +1822,6 @@ namespace metajit {
       }
 
       return build_promote(a);
-    }
-
-    Value* fold_popcount(Value* a) {
-      return build_popcount(a);
     }
 
   };
@@ -2101,6 +2118,18 @@ namespace metajit {
       return Builder::fold_mod_u(a, b);
     }
 
+    Value* build_popcount(Value* a) {
+      return Builder::fold_popcount(a);
+    }
+
+    Value* build_clz(Value* a) {
+      return Builder::fold_clz(a);
+    }
+
+    Value* build_bit_reverse(Value* a) {
+      return Builder::fold_bit_reverse(a);
+    }
+
     Value* build_select(Value* cond, Value* true_value, Value* false_value) {
       return Builder::fold_select(cond, true_value, false_value);
     }
@@ -2143,6 +2172,10 @@ namespace metajit {
 
     Value* build_resize_x(Value* a, Type type) {
       return Builder::fold_resize_x(a, type);
+    }
+
+    Value* build_bit_cast(Value* a, Type type) {
+      return Builder::fold_bit_cast(a, type);
     }
 
     Value* build_shl(Value* a, Value* b) {
@@ -2377,7 +2410,7 @@ namespace metajit {
                         CallConv call_conv = CallConv::Default,
                         CallFlags call_flags = CallFlags::None,
                         AliasingGroup aliasing = 0) {
-      if (!_guard_success) {
+      if (!_guard_success && !call_flags.has(CallFlags::Pure)) {
         invalidate_memory_for_unknown_write(aliasing);
       }
       return Builder::build_call(callee, args, type, call_conv, call_flags, aliasing);
@@ -3473,7 +3506,7 @@ namespace metajit {
             } else {
               forget_possibly_read_stores(cond_load);
             }
-          } else if (dynamic_cast<CallInst*>(inst)) {
+          } else if (dynamic_cast<CallInst*>(inst) && inst->has_side_effect()) {
             mark_stores_live();
           }
         }
@@ -4366,8 +4399,7 @@ namespace metajit {
         }
       }
 
-      Bits ptr_to_int(Type to) const {
-        assert(type == Type::Ptr);
+      Bits bit_cast_to(Type to) const {
         if (is_poison) {
           return Bits::poison(to);
         }
@@ -4666,9 +4698,8 @@ namespace metajit {
       } else if (dynmatch(FloatToIntSInst, float_to_int_s, _inst)) {
         Bits a = at(float_to_int_s->arg(0));
         _values[_inst] = a.float_to_int_s(float_to_int_s->type());
-      } else if (dynmatch(PtrToIntInst, ptr_to_int, _inst)) {
-        Bits a = at(ptr_to_int->arg(0));
-        _values[_inst] = a.ptr_to_int(ptr_to_int->type());
+      } else if (dynmatch(BitCastInst, bit_cast, _inst)) {
+        _values[_inst] = at(bit_cast->arg(0)).bit_cast_to(bit_cast->type());
       } else if (dynmatch(BitReverseInst, bit_reverse, _inst)) {
         _values[_inst] = at(bit_reverse->arg(0)).bit_reverse();
       } else if (dynmatch(ClzInst, clz, _inst)) {
@@ -5299,7 +5330,7 @@ namespace metajit {
                   _use_counts.invalidate(arg);
                 }
               }
-              inst_it = inst_it.erase();
+              inst_it++;
               continue;
             }
           }
@@ -5635,7 +5666,7 @@ namespace metajit {
       for (Block* block : *loop->chain()) {
         for (Inst* inst : *block) {
           if (dynmatch(StoreInst, store, inst);
-              dynamic_cast<CallInst*>(inst) || dynamic_cast<CondStoreInst*>(inst) ||
+              (dynamic_cast<CallInst*>(inst) && inst->has_side_effect()) || dynamic_cast<CondStoreInst*>(inst) ||
               (store && store->aliasing() == 0)) {
             // Conservative: calls can touch memory backing promoted aliases.
             return;
@@ -5755,8 +5786,8 @@ namespace metajit {
             } else if (store->aliasing() == 0) {
               has_unknown_memory_write = true;
             }
-          } else if (dynamic_cast<CallInst*>(inst) || dynamic_cast<CondStoreInst*>(inst) ||
-                     is_lifetime_marker(inst)) {
+          } else if ((dynamic_cast<CallInst*>(inst) && inst->has_side_effect()) ||
+                     dynamic_cast<CondStoreInst*>(inst) || is_lifetime_marker(inst)) {
             has_unknown_memory_write = true;
           }
         }
@@ -6283,7 +6314,8 @@ namespace metajit {
     }
 
     size_t at(Value* value) const {
-      if (dynamic_cast<Const*>(value) || dynamic_cast<Intrinsic*>(value) || dynamic_cast<Poison*>(value)) {
+      if (dynamic_cast<Const*>(value) || dynamic_cast<Intrinsic*>(value) ||
+          dynamic_cast<Poison*>(value) || dynamic_cast<Symbol*>(value)) {
         return ALWAYS;
       } else if (value->is_named()) {
         return _groups.at((NamedValue*) value);
@@ -6691,6 +6723,7 @@ namespace metajit {
              !dynamic_cast<LoadInst*>(inst) &&
              !dynamic_cast<CondLoadInst*>(inst) &&
              !dynamic_cast<AllocaInst*>(inst) &&
+             !dynamic_cast<CallInst*>(inst) &&
              !dynamic_cast<FreezeInst*>(inst) &&
              !dynamic_cast<PromoteInst*>(inst) &&
              !dynamic_cast<AssumeConstInst*>(inst) &&
@@ -7006,7 +7039,7 @@ namespace metajit {
           dynmatch(StoreInst, store, inst);
           dynmatch(CallInst, call, inst);
           dynmatch(CondStoreInst, cond_store, inst);
-          if ((store && store->aliasing() == 0) || (call && call->aliasing() == 0) ||
+          if ((store && store->aliasing() == 0) || (call && call->has_side_effect() && call->aliasing() == 0) ||
               (cond_store && cond_store->aliasing() == 0) || is_lifetime_marker(inst)) {
             invalidate_all_loads();
             last_stores.clear();
@@ -7027,7 +7060,7 @@ namespace metajit {
               }
             }
             loads = std::move(remaining_loads);
-          } else if (call) {
+          } else if (call && call->has_side_effect()) {
             last_stores.erase(0);
             last_stores.erase(call->aliasing());
             invalidate_loads(0);

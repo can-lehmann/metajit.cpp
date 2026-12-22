@@ -193,7 +193,9 @@ Type Checks:
 
 - `is_int(a->type())`
 
-### PtrToInt
+### BitCast
+
+Reinterpret the bits of a value as a different type of the same width.
 
 Arguments
 
@@ -204,8 +206,7 @@ Return Type: `type`
 
 Type Checks:
 
-- `a->type() == Type::Ptr`
-- `is_int(type)`
+- `type_width(a->type()) == type_width(type)`
 
 ### Load
 

@@ -523,7 +523,7 @@ void test_variable_shifts_and_rotates() {
 }
 
 void test_opaque_transfers() {
-  for (const std::string operation : {"Popcount %1", "Freeze %1", "PtrToInt %0, type=Int32",
+  for (const std::string operation : {"Popcount %1", "Freeze %1", "BitCast %1, type=Int32",
                                       "RotL %1, 32:Int32", "RotR %1, 33:Int32"}) {
     std::string prefix = "section {\nb0(%0: Ptr, %1: Int32):\n  %2 = " + operation + "\n";
     std::string suffix = ", flags={}, aliasing=0, offset=0\n  Exit\n}\n";

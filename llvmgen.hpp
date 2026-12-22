@@ -286,11 +286,15 @@ namespace metajit {
           emit_arg(resize_f->arg(0)),
           emit_type(resize_f->type())
         );
-      } else if (dynmatch(PtrToIntInst, ptr_to_int, inst)) {
-        return _builder.CreatePtrToInt(
-          emit_arg(ptr_to_int->arg(0)),
-          emit_type(ptr_to_int->type())
-        );
+      } else if (dynmatch(BitCastInst, bit_cast, inst)) {
+        llvm::Value* value = emit_arg(bit_cast->arg(0));
+        if (bit_cast->arg(0)->type() == Type::Ptr && bit_cast->type() != Type::Ptr) {
+          value = _builder.CreatePtrToInt(value, _builder.getInt64Ty());
+        } else if (bit_cast->arg(0)->type() != Type::Ptr && bit_cast->type() == Type::Ptr) {
+          value = _builder.CreateBitCast(value, _builder.getInt64Ty());
+          return _builder.CreateIntToPtr(value, emit_type(Type::Ptr));
+        }
+        return _builder.CreateBitCast(value, emit_type(bit_cast->type()));
       } else if (dynmatch(LoadInst, load, inst)) {
         return emit_load(load->ptr(), load->type(), load->flags(), load->aliasing(), load->offset());
       } else if (dynmatch(StoreInst, store, inst)) {
@@ -316,6 +320,8 @@ namespace metajit {
         }, [&]() {}, "cond_store_");
         return nullptr;
       } else if (dynmatch(AllocaInst, alloca, inst)) {
+        llvm::IRBuilderBase::InsertPointGuard guard(_builder);
+        _builder.SetInsertPoint(_function->getEntryBlock().getTerminator());
         llvm::AllocaInst* llvm_alloca;
         if (_alloca_types.find(alloca) != _alloca_types.end() && _alloca_types.at(alloca) != Type::Void) {
           llvm_alloca = _builder.CreateAlloca(emit_type(_alloca_types.at(alloca)));

@@ -102,6 +102,26 @@ def shr_s(value, count, width):
     return ((value - ((value >> (width - 1)) << width)) >> count) & ((1 << width) - 1)
 
 
+def to_signed(value, width):
+    return value - ((value >> (width - 1)) << width)
+
+
+def div_s(left, right, width):
+    left, right = to_signed(left, width), to_signed(right, width)
+    quotient = abs(left) // abs(right)
+    if (left < 0) != (right < 0):
+        quotient = -quotient
+    return quotient
+
+
+def mod_s(left, right, width):
+    return to_signed(left, width) - div_s(left, right, width) * to_signed(right, width)
+
+
+def popcount(value, width):
+    return value.bit_count()
+
+
 def lt_s(left, right, width):
     sign = 1 << (width - 1)
     return (left ^ sign) < (right ^ sign)
@@ -112,7 +132,8 @@ def mul_high_u(left, right, width):
 
 
 CALCULATION_FUNCTIONS = {"clz": clz, "bit_reverse": bit_reverse, "mul_high_u": mul_high_u,
-                         "rot_l": rot_l, "rot_r": rot_r, "shr_s": shr_s, "lt_s": lt_s}
+                         "rot_l": rot_l, "rot_r": rot_r, "shr_s": shr_s, "lt_s": lt_s,
+                         "div_s": div_s, "mod_s": mod_s, "popcount": popcount}
 
 
 class Checker:
@@ -259,6 +280,7 @@ class Checker:
             self.error(node, "KnownBits queries are not allowed in UsedBits rules")
         arities = {"width": 1, "bits": 2, "min": 2, "max": 2, "ctz": 1,
                    "bit_reverse": 1, "clz": 1, "mul_high_u": 2, "rot_l": 2, "rot_r": 2, "shr_s": 2, "lt_s": 2,
+                   "div_s": 2, "mod_s": 2, "popcount": 1,
                    "known_zeros": 1, "known_ones": 1, "umin": 1, "umax": 1}
         if node.name not in arities:
             self.error(node, f"unknown calculation function {node.name!r}")
@@ -278,7 +300,7 @@ class Checker:
         self.require(args[0], "constant", node.args[0])
         if node.name == "ctz":
             return ExprInfo("constant", self.constraints.fresh(), args[0].dependencies)
-        if node.name in {"bit_reverse", "clz"}:
+        if node.name in {"bit_reverse", "clz", "popcount"}:
             return ExprInfo("constant", args[0].type, args[0].dependencies)
         if node.name == "bits":
             self.require(args[1], "type", node.args[1])
@@ -405,6 +427,8 @@ class Checker:
                 else:
                     result = (args[0] & -args[0]).bit_length() - 1
             elif node.name in CALCULATION_FUNCTIONS:
+                if node.name in {"div_s", "mod_s"} and args[1] == 0:
+                    self.error(node, "division by zero in type condition")
                 width = assignment[self.expressions[node.args[0]].type].width
                 result = CALCULATION_FUNCTIONS[node.name](*args, width)
             elif node.name == "min":

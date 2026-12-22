@@ -141,7 +141,7 @@ namespace metajit {
       for (size_t it = 0; it < plan.live.size(); it++) {
         Value* value = values.at(plan.live[it]);
         if (value->type() == Type::Ptr) {
-          value = builder.build_ptr_to_int(value, Type::Int64);
+          value = builder.build_bit_cast(value, Type::Int64);
         } else if (is_int_or_bool(value->type())) {
           if (value->type() != Type::Int64) {
             value = builder.build_resize_u(value, Type::Int64);
