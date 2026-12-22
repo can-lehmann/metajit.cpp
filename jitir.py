@@ -489,13 +489,13 @@ jitir = IR(
                 "is_int(a->type())"
             ]
         ),
-        Inst("PtrToInt",
+        Inst("BitCast",
             args = [Arg("a"), Arg("type", Type("Type"))],
             type = "type",
             type_checks = [
-                "a->type() == Type::Ptr",
-                "is_int(type)"
-            ]
+                "type_width(a->type()) == type_width(type)"
+            ],
+            doc = "Reinterpret the bits of a value as a different type of the same width."
         ),
         Inst("Load",
             args = [

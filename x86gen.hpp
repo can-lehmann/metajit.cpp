@@ -1126,13 +1126,13 @@ namespace metajit {
         move(vreg(inst), vreg(promote->arg(0)));
       } else if (dynmatch(AssumeConstInst, assume_const, inst)) {
         move(vreg(inst), vreg(assume_const->arg(0)));
-      } else if (dynmatch(PtrToIntInst, ptr_to_int, inst)) {
-        switch (type_size(ptr_to_int->type())) {
-          case 1: _builder.movzx8to64(vreg(inst), vreg(ptr_to_int->arg(0))); break;
-          case 2: _builder.movzx16to64(vreg(inst), vreg(ptr_to_int->arg(0))); break;
-          case 4: _builder.mov32(vreg(inst), vreg(ptr_to_int->arg(0))); break;
-          case 8: _builder.mov64(vreg(inst), vreg(ptr_to_int->arg(0))); break;
-          default: assert(false && "Unsupported pointer conversion type");
+      } else if (dynmatch(BitCastInst, bit_cast, inst)) {
+        if (is_float(bit_cast->type()) == is_float(bit_cast->arg(0)->type())) {
+          move(vreg(inst), vreg(bit_cast->arg(0)));
+        } else if (is_float(bit_cast->type())) {
+          _builder.movq(vreg(inst), vreg(bit_cast->arg(0)));
+        } else {
+          _builder.movq_to_gp(vreg(inst), vreg(bit_cast->arg(0)));
         }
       } else if (dynmatch(SelectInst, select, inst)) {
         if (is_float(select->type())) {
