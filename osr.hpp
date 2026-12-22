@@ -85,6 +85,7 @@ namespace metajit {
     const uint8_t* _code = nullptr;
     size_t _frame_size = 0;
     Section* _section = nullptr;
+    SymbolMap _symbols;
     std::vector<Plan> _plans;
     CodeHeap _heap;
     OsrTransfer _transfer;
@@ -105,7 +106,7 @@ namespace metajit {
       }
       Inst* inst = dynamic_cast<Inst*>(value);
       if (!inst) {
-        throw std::runtime_error("osr resume value is neither captured nor recomputable");
+        throw_error(std::runtime_error, "osr resume value is neither captured nor recomputable");
       }
       for (Value* arg : inst->args()) {
         if (arg->is_named()) {
@@ -153,8 +154,7 @@ namespace metajit {
       }
       builder.build_exit();
       section.set_ordering(BlockOrdering::Topological);
-      SymbolMap symbols;
-      X86CodeGen codegen(&section, {Reg::phys(12), Reg::phys(13)}, X86CodeGen::Mode::JIT, symbols);
+      X86CodeGen codegen(&section, {Reg::phys(12), Reg::phys(13)}, X86CodeGen::Mode::JIT, _symbols);
       return (const uint8_t*) codegen.deploy(_heap);
     }
 
@@ -172,10 +172,12 @@ namespace metajit {
     OsrResume(Section* osr_section,
               ReentryClosures& closures,
               const X86CodeGen& codegen,
-              const uint8_t* code):
+              const uint8_t* code,
+              const SymbolMap& symbols):
         _code(code),
         _frame_size(codegen.frame_size()),
-        _section(osr_section) {
+        _section(osr_section),
+        _symbols(symbols) {
       std::unordered_map<uint32_t, const X86CodeGen::ReentryPointRecord*> records;
       for (const X86CodeGen::ReentryPointRecord& record : codegen.reentry_points()) {
         records[record.inst->id()] = &record;

@@ -193,7 +193,7 @@ int main(int argc, char** argv) {
     X86CodeGen codegen(&cloned, {Reg::phys(12)}, X86CodeGen::Mode::JIT, symbols);
     const uint8_t* code = (const uint8_t*) codegen.deploy(heap);
 
-    OsrResume resume(&cloned, cloned_exits, codegen, code);
+    OsrResume resume(&cloned, cloned_exits, codegen, code, symbols);
 
     uint32_t id = 0;
     const OsrResume::Plan* plan = nullptr;
@@ -284,7 +284,7 @@ int main(int argc, char** argv) {
     X86CodeGen codegen(&cloned, {Reg::phys(12)}, X86CodeGen::Mode::JIT, symbols);
     const uint8_t* code = (const uint8_t*) codegen.deploy(heap);
 
-    OsrResume resume(&cloned, cloned_exits, codegen, code);
+    OsrResume resume(&cloned, cloned_exits, codegen, code, symbols);
 
     uint32_t id = 0;
     const OsrResume::Plan* plan = nullptr;
