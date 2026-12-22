@@ -77,7 +77,7 @@ namespace metajit {
       std::vector<ReentryClosures::Capture> captures;
       std::vector<NamedValue*> live;
       std::vector<size_t> slots;
-      std::vector<Inst*> recipe;
+      std::vector<Inst*> recomputed;
       const uint8_t* comp = nullptr;
     };
   private:
@@ -96,7 +96,7 @@ namespace metajit {
     static void collect(NamedValue* value,
                         const std::unordered_set<NamedValue*>& captured,
                         std::unordered_set<NamedValue*>& visited,
-                        std::vector<Inst*>& recipe) {
+                        std::vector<Inst*>& recomputed) {
       if (captured.find(value) != captured.end()) {
         return;
       }
@@ -109,10 +109,10 @@ namespace metajit {
       }
       for (Value* arg : inst->args()) {
         if (arg->is_named()) {
-          collect((NamedValue*) arg, captured, visited, recipe);
+          collect((NamedValue*) arg, captured, visited, recomputed);
         }
       }
-      recipe.push_back(inst);
+      recomputed.push_back(inst);
     }
 
     const uint8_t* compile(Plan& plan) {
@@ -135,7 +135,7 @@ namespace metajit {
           capture.offset
         );
       }
-      for (Inst* inst : plan.recipe) {
+      for (Inst* inst : plan.recomputed) {
         values[inst] = Clone::clone(inst, builder, blocks, values);
       }
       for (size_t it = 0; it < plan.live.size(); it++) {
@@ -234,7 +234,7 @@ namespace metajit {
           captured.insert(capture.value);
         }
         for (NamedValue* value : plan.live) {
-          collect(value, captured, visited, plan.recipe);
+          collect(value, captured, visited, plan.recomputed);
         }
         plan.valid = true;
       }

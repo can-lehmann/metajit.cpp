@@ -205,7 +205,7 @@ int main(int argc, char** argv) {
       }
     }
     unittest_assert(plan != nullptr);
-    unittest_assert(!plan->recipe.empty());
+    unittest_assert(!plan->recomputed.empty());
 
     for (uint32_t cond_value : {1u, 0u}) {
       alignas(8) uint32_t mem[3] = {cond_value, 5, 0};
