@@ -671,6 +671,10 @@ namespace metajit {
     NameMap<void*> _memory_deps;
     NameMap<size_t> _use_counts;
 
+    NameMap<size_t> _regions;
+    size_t _region = 0;
+    bool _has_reentry_points = false;
+
     NameMap<Reg> _vregs;
     lwir::Span<Reg> _input_vregs;
     std::vector<VRegInfo> _vreg_info;
@@ -679,12 +683,26 @@ namespace metajit {
     Stats _stats;
     #endif
     
+    Inst* foldable(Value* value) {
+      Inst* inst = dynamic_cast<Inst*>(value);
+      if (inst && _has_reentry_points && _regions.at(inst) != _region) {
+        return nullptr;
+      }
+      return inst;
+    }
+
     void memory_deps() {
       for (Block* block : *_section) {
         std::unordered_map<AliasingGroup, void*> last_store;
         void* last_clobber = block;
         void* last_write = block;
+        _region++;
         for (Inst* inst : *block) {
+          if (dynamic_cast<ReentryPointInst*>(inst)) {
+            _region++;
+            _has_reentry_points = true;
+          }
+          _regions[inst] = _region;
           if (dynamic_cast<MetadataInst*>(inst)) {
             continue;
           }
@@ -879,7 +897,7 @@ namespace metajit {
             sign_extend_imm(constant_b)
           );
         }
-      } else if (dynmatch(MulInst, mul, b)) {
+      } else if (dynmatch(MulInst, mul, foldable(b))) {
         if (dynmatch(Const, constant_scale, mul->arg(1))) {
           if (constant_scale->value() == 2 ||
               constant_scale->value() == 4 ||
@@ -892,7 +910,7 @@ namespace metajit {
             );
           }
         }
-      } else if (dynmatch(ShlInst, shift, b)) {
+      } else if (dynmatch(ShlInst, shift, foldable(b))) {
         if (dynmatch(Const, amount, shift->arg(1))) {
           if (a->is_named() && type_size(type) >= 4 && shift->type() == type &&
               amount->value() >= 1 && amount->value() <= 3) {
@@ -929,8 +947,8 @@ namespace metajit {
           _builder.cmp8(vreg(xor_inst->arg(0)), vreg(xor_inst->arg(1)));
           return;
         }
-      } else if (dynmatch(ResizeXInst, resize, cond)) {
-        if (dynmatch(ShrUInst, shift, resize->arg(0))) {
+      } else if (dynmatch(ResizeXInst, resize, foldable(cond))) {
+        if (dynmatch(ShrUInst, shift, foldable(resize->arg(0)))) {
           if (dynmatch(Const, amount, shift->arg(1))) {
             if (amount->value() < 32 && amount->value() < type_width(shift->arg(0)->type())) {
               _builder.test32_imm(vreg(shift->arg(0)), uint64_t(1) << amount->value());
@@ -947,7 +965,7 @@ namespace metajit {
     void build_cmp_eq(Value* a, Value* b) {
       if (dynmatch(Const, zero, b)) {
         if (zero->value() == 0) {
-          if (dynmatch(AndInst, masked, a)) {
+          if (dynmatch(AndInst, masked, foldable(a))) {
             if (dynmatch(Const, mask, masked->arg(1))) {
               if (type_size(a->type()) <= 4) {
                 _builder.test32_imm(vreg(masked->arg(0)), mask->value());
@@ -1017,8 +1035,7 @@ namespace metajit {
     }
 
     void build_cmov(Reg res, Type type, Value* cond, Reg then) {
-      if (cond->is_inst()) {
-        Inst* pred_inst = (Inst*) cond;
+      if (Inst* pred_inst = foldable(cond)) {
         if (dynamic_cast<EqInst*>(pred_inst) ||
             dynamic_cast<LtSInst*>(pred_inst) ||
             dynamic_cast<LtUInst*>(pred_inst)) {
@@ -1275,7 +1292,7 @@ namespace metajit {
         }
       } else if (dynmatch(StoreInst, store, inst)) {
         X86Inst::Mem mem = build_mem(store->arg(0), store->offset());
-        if (dynmatch(AddInst, add, store->arg(1)); add && !store->is_volatile()) {
+        if (dynmatch(AddInst, add, foldable(store->arg(1))); add && !store->is_volatile()) {
           LoadInst* load_arg = nullptr;
           Value* other_arg = nullptr;
 
@@ -1438,7 +1455,7 @@ namespace metajit {
           if (dynamic_cast<Const*>(a) || is_not(b)) {
             std::swap(a, b);
           }
-          if (XorInst* inversion = is_not(a)) {
+          if (XorInst* inversion = is_not(foldable(a))) {
             if (inst->type() == Type::Int64) {
               _builder.andn64(vreg(inst), vreg(inversion->arg(0)), vreg(b));
             } else {
@@ -1836,9 +1853,7 @@ namespace metajit {
 
         _stack_offset_alloc.require_alignment(16);
       } else if (dynmatch(BranchInst, branch, inst)) {
-        if (branch->arg(0)->is_inst()) {
-          Inst* pred_inst = (Inst*) branch->arg(0);
-
+        if (Inst* pred_inst = foldable(branch->arg(0))) {
           bool is_negated = false;
           Block* true_block = branch->true_block();
           Block* false_block = branch->false_block();
@@ -1940,6 +1955,7 @@ namespace metajit {
             }
             #endif
 
+            _region = _regions.at(inst);
             isel(inst, block);
           }
         }
@@ -2904,6 +2920,7 @@ namespace metajit {
 
       _memory_deps.init(_section);
       _use_counts.init(_section);
+      _regions.init(_section);
       _vregs.init(_section);
       _input_vregs = _builder.alloc_regs(_section->entry()->args().size());
 
