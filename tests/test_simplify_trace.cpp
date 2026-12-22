@@ -86,7 +86,8 @@ b0(%0: Ptr, %1: Bool):
 b1:
   Store %0, 7:Int32, flags={}, aliasing=0, offset=8
   %4 = Load %0, type=Int32, flags={}, aliasing=0, offset=16
-  %5 = Xor 1:Bool, 1:Bool
+  %5 = CondLoad %0, 1:Bool, type=Int32, flags={}, aliasing=0, offset=16
+  %6 = Xor 1:Bool, 1:Bool
   Exit
 b2:
   Exit
@@ -111,6 +112,7 @@ b0(%0: Ptr, %1: Bool):
   Branch %1, true_block=b1, false_block=b2
 b1:
   %3 = Xor 1:Bool, 1:Bool
+  %4 = CondLoad %0, 0:Bool, type=Int32, flags={}, aliasing=0, offset=8
   Store %0, poison:Int32, flags={}, aliasing=0, offset=0
   Exit
 b2:

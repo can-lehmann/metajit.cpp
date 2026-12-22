@@ -5310,7 +5310,7 @@ namespace metajit {
                   _use_counts.invalidate(arg);
                 }
               }
-              inst_it = inst_it.erase();
+              inst_it++;
               continue;
             }
           }
