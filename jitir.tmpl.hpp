@@ -2121,6 +2121,14 @@ namespace metajit {
       return Builder::fold_popcount(a);
     }
 
+    Value* build_clz(Value* a) {
+      return Builder::fold_clz(a);
+    }
+
+    Value* build_bit_reverse(Value* a) {
+      return Builder::fold_bit_reverse(a);
+    }
+
     Value* build_select(Value* cond, Value* true_value, Value* false_value) {
       return Builder::fold_select(cond, true_value, false_value);
     }
