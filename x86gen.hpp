@@ -2102,13 +2102,13 @@ namespace metajit {
       }
 
       size_t alloc(size_t since) {
-        if (!_returned_offsets.empty() && _returned_offsets.front().freed_at <= since) {
-          size_t offset = _returned_offsets.front().offset;
-          _returned_offsets.pop();
-          return offset;
-        } else {
+        if (_returned_offsets.empty() || _returned_offsets.front().freed_at > since) {
           size_t offset = align_up(_max_offset, 8);
           _max_offset = offset + 8;
+          return offset;
+        } else {
+          size_t offset = _returned_offsets.front().offset;
+          _returned_offsets.pop();
           return offset;
         }
       }
@@ -2466,11 +2466,6 @@ namespace metajit {
 
           if (inst->kind() == X86Inst::Kind::PseudoUse) {
             it = it.erase(); // Not needed after regalloc
-          } else if (inst->kind() == X86Inst::Kind::PseudoDef) {
-            VRegInfo& info = _vreg_info[std::get<Reg>(inst->rm()).id()];
-            assert(info.current_reg.is_physical());
-            inst->set_rm(info.current_reg);
-            it++;
           } else if (is_foldable_mov(inst)) {
             Reg src = std::get<Reg>(inst->rm());
             Reg dst = inst->reg();
@@ -2554,7 +2549,8 @@ namespace metajit {
                   reg_file,
                   info.fixed,
                   reg,
-                  is_def_only(reg, inst)
+                  is_def_only(reg, inst),
+                  inst->kind() != X86Inst::Kind::PseudoDef
                 );
               } else if (info.current_reg.is_physical()) {
                 reg_file.touch(info.current_reg);
