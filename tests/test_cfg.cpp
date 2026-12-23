@@ -43,37 +43,35 @@ int main(int argc, char** argv) {
 
   for (Type type : {Type::Float32, Type::Float64, Type::Int32, Type::Int64}) {
     suite.test(std::string("entry_argument_") + to_string(type)).run([type]() {
-      for (auto mode : {X86CodeGen::Mode::JIT, X86CodeGen::Mode::AOT}) {
-        Context context;
-        Allocator allocator;
-        Section* section = new Section(context, allocator);
-        Builder builder(section);
-        Block* entry = builder.build_block({type, Type::Ptr});
-        builder.move_to_end(entry);
-        builder.build_store(entry->arg(1), entry->arg(0), AliasingGroup(0), 0);
-        builder.build_exit();
-        section->autoname();
-        section->set_ordering(BlockOrdering::Natural);
+      Context context;
+      Allocator allocator;
+      Section* section = new Section(context, allocator);
+      Builder builder(section);
+      Block* entry = builder.build_block({type, Type::Ptr});
+      builder.move_to_end(entry);
+      builder.build_store(entry->arg(1), entry->arg(0), AliasingGroup(0), 0);
+      builder.build_exit();
+      section->autoname();
+      section->set_ordering(BlockOrdering::Natural);
 
-        CodeHeap heap;
-        uint64_t bits = 0x123456789abcdef0;
-        uint64_t result = 0;
-        if (is_float(type)) {
-          X86CodeGen codegen(section, {Reg::X86_R12(), Reg::X86_R13()}, mode);
-          using Func = void(* [[clang::preserve_none]])(uint64_t, uint64_t*);
-          ((Func) codegen.deploy(heap))(bits, &result);
-        } else {
-          X86CodeGen codegen(section, {Reg::X86_XMM(0), Reg::X86_R12()}, mode);
-          using Func = void(* [[clang::preserve_none]])(double, uint64_t*);
-          ((Func) codegen.deploy(heap))(bit_cast<double>(bits), &result);
-        }
-        unittest_assert(result == (bits & type_mask(type)));
-        delete section;
+      CodeHeap heap;
+      uint64_t bits = 0x123456789abcdef0;
+      uint64_t result = 0;
+      if (is_float(type)) {
+        X86CodeGen codegen(section, {Reg::X86_R12(), Reg::X86_R13()});
+        using Func = void(* [[clang::preserve_none]])(uint64_t, uint64_t*);
+        ((Func) codegen.deploy(heap))(bits, &result);
+      } else {
+        X86CodeGen codegen(section, {Reg::X86_XMM(0), Reg::X86_R12()});
+        using Func = void(* [[clang::preserve_none]])(double, uint64_t*);
+        ((Func) codegen.deploy(heap))(bit_cast<double>(bits), &result);
       }
+      unittest_assert(result == (bits & type_mask(type)));
+      delete section;
     });
   }
 
-  suite.diff_test("entry_argument_spilled_before_first_use").aot(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("entry_argument_spilled_before_first_use").run([](Builder& builder, TestData& data) {
     std::vector<Value*> values;
     for (size_t index = 0; index < 32; index++) {
       values.push_back(builder.build_add(
@@ -163,7 +161,7 @@ int main(int argc, char** argv) {
 
   });
 
-  suite.diff_test("critical_edge").aot(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("critical_edge").run([](Builder& builder, TestData& data) {
     Block* a = builder.build_block();
     Block* b = builder.build_block();
     Block* other = builder.build_block();
@@ -196,7 +194,7 @@ int main(int argc, char** argv) {
     }
   });
 
-  suite.diff_test("critical_backedge").aot(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("critical_backedge").run([](Builder& builder, TestData& data) {
     Block* header = builder.build_block();
     Block* body = builder.build_block();
     Block* end = builder.build_block();
@@ -231,7 +229,7 @@ int main(int argc, char** argv) {
   for (bool has_latch : {true, false}) {
     suite.diff_test(
       has_latch ? "nested_loop_body_after_outer_latch" : "nested_loop_without_outer_latch"
-    ).aot(false).run([has_latch](Builder& builder, TestData& data) {
+    ).run([has_latch](Builder& builder, TestData& data) {
       Block* outer = builder.build_block();
       Block* outer_body = builder.build_block();
       Block* inner = builder.build_block();

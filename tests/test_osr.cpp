@@ -44,7 +44,7 @@ int main(int argc, char** argv) {
     unittest_assert(!section.verify(std::cerr));
 
     SymbolMap symbols;
-    X86CodeGen codegen(&section, {Reg::phys(12)}, X86CodeGen::Mode::JIT, symbols);
+    X86CodeGen codegen(&section, {Reg::phys(12)}, symbols);
     CodeHeap heap;
     Fn fn = (Fn) codegen.deploy(heap);
 
@@ -125,9 +125,9 @@ int main(int argc, char** argv) {
 
     SymbolMap symbols;
     CodeHeap heap;
-    X86CodeGen original_codegen(&section, {Reg::phys(12)}, X86CodeGen::Mode::JIT, symbols);
+    X86CodeGen original_codegen(&section, {Reg::phys(12)}, symbols);
     Fn original_fn = (Fn) original_codegen.deploy(heap);
-    X86CodeGen cloned_codegen(&cloned, {Reg::phys(12)}, X86CodeGen::Mode::JIT, symbols);
+    X86CodeGen cloned_codegen(&cloned, {Reg::phys(12)}, symbols);
     Fn cloned_fn = (Fn) cloned_codegen.deploy(heap);
 
     unittest_assert(cloned_codegen.reentry_points().size() == reentry_point_count);
@@ -190,7 +190,7 @@ int main(int argc, char** argv) {
 
     SymbolMap symbols;
     CodeHeap heap;
-    X86CodeGen codegen(&cloned, {Reg::phys(12)}, X86CodeGen::Mode::JIT, symbols);
+    X86CodeGen codegen(&cloned, {Reg::phys(12)}, symbols);
     const uint8_t* code = (const uint8_t*) codegen.deploy(heap);
 
     OsrResume resume(&cloned, cloned_exits, codegen, code, symbols);
@@ -281,7 +281,7 @@ int main(int argc, char** argv) {
 
     SymbolMap symbols;
     CodeHeap heap;
-    X86CodeGen codegen(&cloned, {Reg::phys(12)}, X86CodeGen::Mode::JIT, symbols);
+    X86CodeGen codegen(&cloned, {Reg::phys(12)}, symbols);
     const uint8_t* code = (const uint8_t*) codegen.deploy(heap);
 
     OsrResume resume(&cloned, cloned_exits, codegen, code, symbols);

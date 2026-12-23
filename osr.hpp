@@ -168,7 +168,7 @@ namespace metajit {
       }
       builder.build_exit();
       section.set_ordering(BlockOrdering::Topological);
-      X86CodeGen codegen(&section, {Reg::phys(12), Reg::phys(13)}, X86CodeGen::Mode::JIT, _symbols);
+      X86CodeGen codegen(&section, {Reg::phys(12), Reg::phys(13)}, _symbols);
       return (const uint8_t*) codegen.deploy(_heap);
     }
 
