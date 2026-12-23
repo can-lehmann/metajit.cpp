@@ -1927,15 +1927,15 @@ namespace metajit {
 
         _stack_offset_alloc.require_alignment(16);
       } else if (dynmatch(BranchInst, branch, inst)) {
-        if (Inst* pred_inst = single_use(branch->cond())) {
-          bool is_negated = false;
-          Block* true_block = branch->true_block();
-          Block* false_block = branch->false_block();
-          if (true_block->name() == block->name() + 1) {
-            std::swap(true_block, false_block);
-            is_negated = true;
-          }
+        Value* cond = branch->cond();
+        Block* true_block = branch->true_block();
+        Block* false_block = branch->false_block();
+        if (XorInst* inversion = is_not(single_use(cond))) {
+          cond = inversion->arg(0);
+          std::swap(true_block, false_block);
+        }
 
+        if (Inst* pred_inst = single_use(cond)) {
           if (dynamic_cast<EqInst*>(pred_inst) ||
               dynamic_cast<LtSInst*>(pred_inst) ||
               dynamic_cast<LtUInst*>(pred_inst)) {
@@ -1945,23 +1945,11 @@ namespace metajit {
               build_cmp(pred_inst->arg(0), pred_inst->arg(1));
             }
             if (dynamic_cast<EqInst*>(pred_inst)) {
-              if (is_negated) {
-                _builder.jne(_blocks[true_block->name()]);
-              } else {
-                _builder.je(_blocks[true_block->name()]);
-              }
+              _builder.je(_blocks[true_block->name()]);
             } else if (dynamic_cast<LtSInst*>(pred_inst)) {
-              if (is_negated) {
-                _builder.jge(_blocks[true_block->name()]);
-              } else {
-                _builder.jl(_blocks[true_block->name()]);
-              }
+              _builder.jl(_blocks[true_block->name()]);
             } else if (dynamic_cast<LtUInst*>(pred_inst)) {
-              if (is_negated) {
-                _builder.jae(_blocks[true_block->name()]);
-              } else {
-                _builder.jb(_blocks[true_block->name()]);
-              }
+              _builder.jb(_blocks[true_block->name()]);
             } else {
               assert(false);
             }
@@ -1970,9 +1958,9 @@ namespace metajit {
           }
         }
 
-        build_test(branch->cond());
-        _builder.jne(_blocks[branch->true_block()->name()]);
-        _builder.jmp(_blocks[branch->false_block()->name()]);
+        build_test(cond);
+        _builder.jne(_blocks[true_block->name()]);
+        _builder.jmp(_blocks[false_block->name()]);
       } else if (dynmatch(JumpInst, jump, inst)) {
         lwir::Span<Reg> copies = _builder.alloc_regs(jump->block()->args().size());
         for (Arg* arg : jump->block()->args()) {
