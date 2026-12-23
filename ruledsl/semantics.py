@@ -24,6 +24,7 @@ class Value:
     bits: z3.BitVecRef
     poison: z3.BoolRef
     type: ConcreteType
+    ub: z3.BoolRef = z3.BoolVal(False)
 
     @classmethod
     def constant(cls, value, type_):
@@ -57,6 +58,11 @@ def clz(bits):
     return result
 
 
+def popcount(bits):
+    return z3.Sum(*(z3.ZeroExt(bits.size() - 1, z3.Extract(index, index, bits))
+                    for index in range(bits.size())))
+
+
 def bit_reverse(bits):
     if bits.size() == 1:
         return bits
@@ -71,6 +77,7 @@ def mul_high_u(left, right):
 
 def emit(kind, args, type_):
     poison = z3.Or(*(arg.poison for arg in args))
+    ub = z3.Or(*(arg.ub for arg in args))
     a = args[0].bits
     if kind == "Freeze":
         arbitrary = z3.FreshConst(z3.BitVecSort(type_.width), "freeze")
@@ -87,9 +94,7 @@ def emit(kind, args, type_):
         else:
             bits = resize_bits(a, type_.width, kind == "ResizeS")
     elif kind == "Popcount":
-        bits = z3.BitVecVal(0, type_.width)
-        for index in range(a.size()):
-            bits += z3.ZeroExt(type_.width - 1, z3.Extract(index, index, a))
+        bits = popcount(a)
     elif kind == "Clz":
         bits = clz(a)
     elif kind == "BitReverse":
@@ -139,7 +144,8 @@ def emit(kind, args, type_):
         if kind in {"Shl", "ShrU", "ShrS", "RotL", "RotR"}:
             poison = z3.Or(poison, z3.UGE(b, a.size()))
         if kind in {"DivU", "DivS", "ModU", "ModS"}:
-            poison = z3.Or(poison, b == 0)
+            ub = z3.Or(ub, args[1].poison, b == 0)
             if kind in {"DivS", "ModS"}:
-                poison = z3.Or(poison, z3.And(a == 1 << (a.size() - 1), b == -1))
-    return Value(z3.simplify(bits), z3.simplify(poison), type_)
+                overflow = z3.Or(args[0].poison, a == 1 << (a.size() - 1))
+                ub = z3.Or(ub, z3.And(overflow, b == -1))
+    return Value(z3.simplify(bits), z3.simplify(poison), type_, z3.simplify(ub))

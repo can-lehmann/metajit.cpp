@@ -39,6 +39,9 @@ add_reassoc_constants: Add(Add(x, C1), C2)
 add_not_plus_one: Add(Add(x, Xor(y, -1)), 1)
     => Sub(x, y)
 
+add_sub_cancel: Add(Sub(x, y), y)
+    => x
+
 
 # Sub
 
@@ -71,6 +74,17 @@ sub_constant_select: Sub(C1, Select(c, C2, C3))
     Cfalse = C1 - C3
     => Select(c, Ctrue, Cfalse)
 
+sub_constant_sub: Sub(C1, Sub(C2, x))
+    C = C1 - C2
+    => Add(x, C)
+
+sub_add_cancel: Sub(Add(x, y), y)
+    => x
+
+sub_constant_add: Sub(C1, Add(x, C2))
+    C = C1 - C2
+    => Sub(C, x)
+
 
 # Mul
 
@@ -83,6 +97,10 @@ mul_one: Mul(x, 1)
 mul_constants: Mul(C1, C2)
     C = C1 * C2
     => C
+
+mul_reassoc_constants: Mul(Mul(x, C1), C2)
+    C = C1 * C2
+    => Mul(x, C)
 
 mul_select_constant: Mul(Select(c, C1, C2), C3)
     Ctrue = C1 * C3
@@ -129,6 +147,10 @@ mul_high_u_power_of_two: MulHighU(x: T, C)
     check C > 1 and C & (C - 1) == 0
     Cshift = width(T) - ctz(C)
     => ShrU(x, Cshift)
+
+popcount_constant: Popcount(C)
+    Ccount = popcount(C)
+    => Ccount
 
 clz_constant: Clz(C)
     Ccount = clz(C)
@@ -251,7 +273,53 @@ bit_reverse_shr_u_reverse: BitReverse(ShrU(BitReverse(x), y))
     => Shl(x, y)
 
 
+div_s_constants: DivS(C1, C2)
+    check C2 != 0 and C2 != -1
+    C = div_s(C1, C2)
+    => C
+
+div_s_one: DivS(x, 1)
+    => x
+
+div_s_neg_one: DivS(x, -1)
+    => Sub(0, x)
+
+
+div_u_constants: DivU(C1, C2)
+    check C2 != 0
+    C = C1 // C2
+    => C
+
+div_u_max: DivU(x: T, -1)
+    => ResizeU(Eq(x, -1)): T
+
+div_u_power_of_two: DivU(x, C)
+    check C != 0 and C & (C - 1) == 0
+    Cshift = ctz(C)
+    => ShrU(x, Cshift)
+
+
+mod_s_constants: ModS(C1, C2)
+    check C2 != 0 and C2 != -1
+    C = mod_s(C1, C2)
+    => C
+
+mod_s_one: ModS(x, 1)
+    => 0
+
+mod_s_neg_one: ModS(x, -1)
+    => 0
+
+
 # ModU
+
+mod_u_constants: ModU(C1, C2)
+    check C2 != 0
+    C = C1 % C2
+    => C
+
+mod_u_max: ModU(x, -1)
+    => Select(Eq(x, -1), 0, x)
 
 mod_u_power_of_two: ModU(x, C)
     SORRY_Z3_SMALL_WIDTHS
@@ -292,6 +360,10 @@ and_reassoc_constants: And(And(x, C1), C2)
 and_reassoc_redundant_constant: And(And(x, C1), C2)
     check C1 & C2 == C1
     => And(x, C1) # reuse inner op
+
+and_mul_trailing_zeros: And(Mul(x, C1), C2)
+    check C2 < C1 & -C1
+    => 0
 
 and_or_disjoint_masks: And(Or(x, And(y, C1)), C2)
     check C1 & C2 == 0
@@ -408,6 +480,18 @@ or_reassoc_constants: Or(Or(x, C1), C2)
 or_reassoc_redundant_constant: Or(Or(x, C1), C2)
     check C1 | C2 == C1
     => Or(x, C1) # reuse inner op
+
+or_one_hot_extend: Or(And(ShrU(Shl(1: T, ResizeU(x: S): T), 1), Cmask), Shl(ResizeU(Eq(x, Cvalue)): T, Cshift))
+    where width(S) > 1 and width(S) < width(T)
+    check Cshift < width(T) - 1 and Cvalue == bits(Cshift + 1, S)
+    Cnew = Cmask | (1 << Cshift)
+    => And(ShrU(Shl(1: T, ResizeU(x): T), 1), Cnew)
+
+or_one_hot_extend_same_width: Or(And(ShrU(Shl(1: T, x), 1), Cmask), Shl(ResizeU(Eq(x, Cvalue)): T, Cshift))
+    where width(T) > 1
+    check Cshift < width(T) - 1 and Cvalue == Cshift + 1
+    Cnew = Cmask | (1 << Cshift)
+    => And(ShrU(Shl(1: T, x), 1), Cnew)
 
 or_and_common_operand: Or(And(x, y), And(x, z))
     => And(x, Or(y, z))
@@ -556,6 +640,10 @@ eq_rot_r_same_count: Eq(RotR(x, k), RotR(y, k))
 eq_sub_zero: Eq(Sub(x, y), 0)
     => Eq(x, y)
 
+eq_add_constant: Eq(Add(x, C1), C2)
+    C = C2 - C1
+    => Eq(x, C)
+
 eq_masked_impossible: Eq(And(x, Cmask), C2)
     check C2 & ~Cmask != 0
     => 0: Bool
@@ -636,6 +724,10 @@ lt_u_independent_selects_and: LtU(Select(c, C1, C2), Select(d, C3, C4))
 
 lt_s_self: LtS(x, x)
     => 0
+
+lt_s_constants: LtS(C1, C2)
+    C = lt_s(C1, C2)
+    => C
 
 lt_s_nested_select_sign: LtS(Select(And(c, d), C1: T, Select(c, C2, C3)), 0)
     Csign = 1 << (width(T) - 1)
@@ -785,6 +877,12 @@ borrow_bit_extended_complement_resizeu: ResizeU(ShrU(Add(Add(Or(ResizeU(Xor(y: S
 
 
 # ResizeS
+
+resize_s_constant: ResizeS(C: S): T
+    where width(S) < width(T)
+    Cshift = width(T) - width(S)
+    Cresult = shr_s(bits(C, T) << Cshift, Cshift)
+    => Cresult
 
 resize_s_identity: ResizeS(x: T): T
     => x
@@ -944,6 +1042,18 @@ shr_u_constants: ShrU(C1: T, C2)
     C = C1 >> C2
     => C
 
+shr_u_shr_u_in_range: ShrU(ShrU(x: T, C1), C2)
+    check C1 < width(T) and C2 < width(T)
+    Cshift = C1 + C2
+    check Cshift < width(T)
+    => ShrU(x, Cshift)
+
+shr_u_shr_u_out_of_range: ShrU(ShrU(x: T, C1), C2)
+    check C1 < width(T) and C2 < width(T)
+    Cshift = C1 + C2
+    check Cshift >= width(T)
+    => 0
+
 shr_u_select_constant: ShrU(Select(c, C1, C2): T, C3)
     check C3 < width(T)
     Ctrue = C1 >> C3
@@ -970,3 +1080,13 @@ shr_s_zero: ShrS(x, 0)
 
 shr_s_zero_value: ShrS(0, x)
     => 0
+
+shr_s_constants: ShrS(C1: T, C2)
+    check C2 < width(T)
+    C = shr_s(C1, C2)
+    => C
+
+shr_s_shr_s: ShrS(ShrS(x: T, C1), C2)
+    check C1 < width(T) and C2 < width(T)
+    Cshift = min(C1 + C2, width(T) - 1)
+    => ShrS(x, Cshift)

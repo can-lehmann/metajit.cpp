@@ -457,7 +457,8 @@ jitir = IR(
             type_checks = [
                 "is_float(a->type())",
                 "is_int(type)"
-            ]
+            ],
+            doc = "Convert a floating-point value to a signed integer, rounding towards zero. The result is poison if the input is NaN or the rounded value does not fit in the result type."
         ),
         Inst("ResizeF",
             args = [Arg("a"), Arg("type", Type("Type"))],
@@ -488,13 +489,13 @@ jitir = IR(
                 "is_int(a->type())"
             ]
         ),
-        Inst("PtrToInt",
+        Inst("BitCast",
             args = [Arg("a"), Arg("type", Type("Type"))],
             type = "type",
             type_checks = [
-                "a->type() == Type::Ptr",
-                "is_int(type)"
-            ]
+                "type_width(a->type()) == type_width(type)"
+            ],
+            doc = "Reinterpret the bits of a value as a different type of the same width."
         ),
         Inst("Load",
             args = [
@@ -517,6 +518,38 @@ jitir = IR(
             ],
             type = "Type::Void",
             type_checks = ["ptr->type() == Type::Ptr"]
+        ),
+        Inst("CondLoad",
+            args = [
+                Arg("ptr", getter=Getter.Always),
+                Arg("enable", getter=Getter.Always),
+                Arg("type", Type("Type")),
+                Arg("flags", Type("LoadFlags"), setter=True),
+                Arg("aliasing", Type("AliasingGroup"), setter=True),
+                Arg("offset", Type("uint64_t"), setter=True)
+            ],
+            type = "type",
+            type_checks = [
+                "ptr->type() == Type::Ptr",
+                "enable->type() == Type::Bool"
+            ],
+            doc = "Load if enable is true. Otherwise, memory is not accessed and the result is poison. A poison enable is undefined behaviour."
+        ),
+        Inst("CondStore",
+            args = [
+                Arg("ptr", getter=Getter.Always),
+                Arg("value", getter=Getter.Always),
+                Arg("enable", getter=Getter.Always),
+                Arg("flags", Type("StoreFlags"), setter=True),
+                Arg("aliasing", Type("AliasingGroup"), setter=True),
+                Arg("offset", Type("uint64_t"), setter=True)
+            ],
+            type = "Type::Void",
+            type_checks = [
+                "ptr->type() == Type::Ptr",
+                "enable->type() == Type::Bool"
+            ],
+            doc = "Store if enable is true. Otherwise, memory is not accessed. A poison enable is undefined behaviour."
         ),
         Inst("Alloca",
             args = [
@@ -545,10 +578,10 @@ jitir = IR(
         binop("Sub"),
         binop("Mul", commutative = True),
         binop("MulHighU", commutative = True),
-        binop("DivS"),
-        binop("DivU"),
-        binop("ModS"),
-        binop("ModU"),
+        binop("DivS", doc = "Signed division. A zero or poison divisor is undefined behaviour, as is dividing the minimum value or poison by -1."),
+        binop("DivU", doc = "Unsigned division. A zero or poison divisor is undefined behaviour."),
+        binop("ModS", doc = "Signed remainder. A zero or poison divisor is undefined behaviour, as is dividing the minimum value or poison by -1."),
+        binop("ModU", doc = "Unsigned remainder. A zero or poison divisor is undefined behaviour."),
         binop("And", type_checks = ["is_int_or_bool(a->type())"], commutative = True),
         binop("Or", type_checks = ["is_int_or_bool(a->type())"], commutative = True),
         binop("Xor", type_checks = ["is_int_or_bool(a->type())"], commutative = True),
@@ -614,6 +647,15 @@ jitir = IR(
             type = "Type::Void",
             type_checks = [],
             doc = "Optional annotation with a variable operand list"
+        ),
+        Inst("ReentryPoint",
+            args = [
+                Arg("args", type=CountVarargsValueType()),
+                Arg("id", Type("uint32_t"))
+            ],
+            type = "Type::Void",
+            type_checks = [],
+            doc = "Marks a point where execution may re-enter compiled code from outside. The operands are the values that are live at this point. Backends must place every operand in its canonical stack slot and assume no values are held in registers across this instruction."
         ),
         Inst("Comment",
             args = [Arg("text", Type("const char*"), setter=True)],
@@ -708,6 +750,7 @@ class GenExtPlugin:
         struct = "struct GenExtSymbols {\n"
         for inst in ir.insts:
             struct += f"  Symbol* {inst.format_builder_name(ir)} = nullptr;\n"
+        struct += "  Symbol* arg_data = nullptr;\n"
         struct += "  Symbol* set_arg = nullptr;\n"
         struct += "  Symbol* build_const_fast = nullptr;\n"
         struct += "  Symbol* build_shared_alloca = nullptr;\n"
@@ -721,6 +764,7 @@ class GenExtPlugin:
         for inst in ir.insts:
             name = f"jitir_{inst.format_builder_name(ir)}"
             struct += f"    {inst.format_builder_name(ir)} = context.build_symbol(Type::Ptr, \"{name}\");\n"
+        struct += '    arg_data = context.build_symbol(Type::Ptr, "jitir_arg_data");\n'
         struct += f"    set_arg = context.build_symbol(Type::Ptr, \"jitir_set_arg\");\n"
         struct += f"    build_const_fast = context.build_symbol(Type::Ptr, \"jitir_build_const_fast\");\n"
         struct += f"    build_shared_alloca = context.build_symbol(Type::Ptr, \"jitir_build_shared_alloca\");\n"

@@ -125,6 +125,8 @@ Type Checks:
 
 ### FloatToIntS
 
+Convert a floating-point value to a signed integer, rounding towards zero. The result is poison if the input is NaN or the rounded value does not fit in the result type.
+
 Arguments
 
 - **a**: `Value*`
@@ -191,7 +193,9 @@ Type Checks:
 
 - `is_int(a->type())`
 
-### PtrToInt
+### BitCast
+
+Reinterpret the bits of a value as a different type of the same width.
 
 Arguments
 
@@ -202,8 +206,7 @@ Return Type: `type`
 
 Type Checks:
 
-- `a->type() == Type::Ptr`
-- `is_int(type)`
+- `type_width(a->type()) == type_width(type)`
 
 ### Load
 
@@ -236,6 +239,46 @@ Return Type: `Type::Void`
 Type Checks:
 
 - `ptr->type() == Type::Ptr`
+
+### CondLoad
+
+Load if enable is true. Otherwise, memory is not accessed and the result is poison. A poison enable is undefined behaviour.
+
+Arguments
+
+- **ptr**: `Value*`
+- **enable**: `Value*`
+- **type**: `Type`
+- **flags**: `LoadFlags`
+- **aliasing**: `AliasingGroup`
+- **offset**: `uint64_t`
+
+Return Type: `type`
+
+Type Checks:
+
+- `ptr->type() == Type::Ptr`
+- `enable->type() == Type::Bool`
+
+### CondStore
+
+Store if enable is true. Otherwise, memory is not accessed. A poison enable is undefined behaviour.
+
+Arguments
+
+- **ptr**: `Value*`
+- **value**: `Value*`
+- **enable**: `Value*`
+- **flags**: `StoreFlags`
+- **aliasing**: `AliasingGroup`
+- **offset**: `uint64_t`
+
+Return Type: `Type::Void`
+
+Type Checks:
+
+- `ptr->type() == Type::Ptr`
+- `enable->type() == Type::Bool`
 
 ### Alloca
 
@@ -325,6 +368,8 @@ Type Checks:
 
 ### DivS
 
+Signed division. A zero or poison divisor is undefined behaviour, as is dividing the minimum value or poison by -1.
+
 Arguments
 
 - **a**: `Value*`
@@ -338,6 +383,8 @@ Type Checks:
 - `is_int(a->type())`
 
 ### DivU
+
+Unsigned division. A zero or poison divisor is undefined behaviour.
 
 Arguments
 
@@ -353,6 +400,8 @@ Type Checks:
 
 ### ModS
 
+Signed remainder. A zero or poison divisor is undefined behaviour, as is dividing the minimum value or poison by -1.
+
 Arguments
 
 - **a**: `Value*`
@@ -366,6 +415,8 @@ Type Checks:
 - `is_int(a->type())`
 
 ### ModU
+
+Unsigned remainder. A zero or poison divisor is undefined behaviour.
 
 Arguments
 
@@ -685,6 +736,18 @@ Arguments
 
 - **args**: Variable number of arguments
 - **kind**: `MetadataKind`
+
+Return Type: `Type::Void`
+
+
+### ReentryPoint
+
+Marks a point where execution may re-enter compiled code from outside. The operands are the values that are live at this point. Backends must place every operand in its canonical stack slot and assume no values are held in registers across this instruction.
+
+Arguments
+
+- **args**: Variable number of arguments
+- **id**: `uint32_t`
 
 Return Type: `Type::Void`
 

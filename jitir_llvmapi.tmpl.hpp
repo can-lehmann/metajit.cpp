@@ -16,6 +16,8 @@
 
 #include "llvm/ExecutionEngine/Orc/LLJIT.h"
 
+#include "x86gen.hpp"
+
 namespace metajit {
   class LLVM_API {
   public:
@@ -91,6 +93,15 @@ namespace metajit {
         )
       );
 
+      module->getOrInsertFunction(
+        "jitir_arg_data",
+        llvm::FunctionType::get(
+          llvm::PointerType::get(context, 0),
+          {llvm::PointerType::get(context, 0), llvm::Type::getInt64Ty(context)},
+          false
+        )
+      );
+
       set_arg = module->getOrInsertFunction(
         "jitir_set_arg",
         llvm::FunctionType::get(
@@ -143,6 +154,12 @@ namespace metajit {
       return value && dynamic_cast<Const*>(value);
     }
 
+    void* jitir_arg_data(void* inst_ptr, uint64_t count) {
+      Inst* inst = (Inst*)inst_ptr;
+      assert(inst->arg_count() == count + 1);
+      return inst->args().data();
+    }
+
     void jitir_set_arg(void* inst_ptr, uint64_t index, void* value_ptr) {
       Inst* inst = (Inst*)inst_ptr;
       Value* value = (Value*)value_ptr;
@@ -152,17 +169,10 @@ namespace metajit {
 
   /* ${build_build_inst} */
 
-  inline llvm::Error map_symbols(llvm::orc::LLJIT& jit) {
-    llvm::orc::SymbolMap symbol_map;
+  inline std::vector<std::pair<const char*, void*>> api_symbols() {
+    std::vector<std::pair<const char*, void*>> symbols;
 
-    #define map_symbol(name) \
-      symbol_map.insert({ \
-        jit.mangleAndIntern(#name), \
-        llvm::orc::ExecutorSymbolDef( \
-          llvm::orc::ExecutorAddr((uint64_t)(void*)(&name)), \
-          llvm::JITSymbolFlags::Callable \
-        ) \
-      });
+    #define map_symbol(name) symbols.emplace_back(#name, (void*) &name);
 
     /* ${map_symbols} */
 
@@ -173,11 +183,33 @@ namespace metajit {
     map_symbol(jitir_build_guard_end)
     map_symbol(jitir_entry_arg)
     map_symbol(jitir_is_const_inst)
+    map_symbol(jitir_arg_data)
     map_symbol(jitir_set_arg)
 
     #undef map_symbol
 
+    return symbols;
+  }
+
+  inline llvm::Error map_symbols(llvm::orc::LLJIT& jit) {
+    llvm::orc::SymbolMap symbol_map;
+    for (const auto& [name, address] : api_symbols()) {
+      symbol_map.insert({
+        jit.mangleAndIntern(name),
+        llvm::orc::ExecutorSymbolDef(
+          llvm::orc::ExecutorAddr((uint64_t) address),
+          llvm::JITSymbolFlags::Callable
+        )
+      });
+    }
+
     llvm::orc::JITDylib& dylib = jit.getMainJITDylib();
     return dylib.define(llvm::orc::absoluteSymbols(std::move(symbol_map)));
+  }
+
+  inline void map_symbols(SymbolMap& symbols) {
+    for (const auto& [name, address] : api_symbols()) {
+      symbols.add(name, address);
+    }
   }
 }

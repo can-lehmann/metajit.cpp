@@ -47,6 +47,26 @@ namespace metajit {
     return ((value << count) | (value >> ((width - count) % width))) & type_mask(type);
   }
 
+  inline uint64_t div_s(Type type, uint64_t a, uint64_t b) {
+    uint64_t shift = 64 - type_width(type);
+    return uint64_t((int64_t(a << shift) >> shift) / (int64_t(b << shift) >> shift)) & type_mask(type);
+  }
+
+  inline uint64_t mod_s(Type type, uint64_t a, uint64_t b) {
+    uint64_t shift = 64 - type_width(type);
+    return uint64_t((int64_t(a << shift) >> shift) % (int64_t(b << shift) >> shift)) & type_mask(type);
+  }
+
+  inline uint64_t shr_s(Type type, uint64_t value, uint64_t count) {
+    uint64_t shift = 64 - type_width(type);
+    return uint64_t(int64_t(value << shift) >> std::min<uint64_t>(shift + count, 63)) & type_mask(type);
+  }
+
+  inline bool lt_s(Type type, uint64_t a, uint64_t b) {
+    uint64_t shift = 64 - type_width(type);
+    return int64_t(a << shift) < int64_t(b << shift);
+  }
+
   inline uint64_t bit_reverse(Type type, uint64_t value) {
     uint64_t result = 0;
     for (uint64_t bit = 0; bit < type_width(type); ++bit) {

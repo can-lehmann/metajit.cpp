@@ -19,7 +19,7 @@ import warnings
 import z3
 
 from . import ast
-from .semantics import Value, bit_reverse, clz, emit, mul_high_u, resize_bits
+from .semantics import Value, bit_reverse, clz, emit, mul_high_u, popcount, resize_bits
 from .source import SourceError
 from .typecheck import KNOWN_BITS_FUNCTIONS, check
 from .types import ConcreteType
@@ -30,6 +30,7 @@ class ConcreteValue:
     type: ConcreteType
     value: int
     poison: bool
+    ub: bool = False
 
 
 @dataclass(frozen=True)
@@ -59,11 +60,15 @@ class UnprovedWidthsWarning(UserWarning):
 
 def concrete_value(value, model):
     return ConcreteValue(value.type, model.eval(value.bits, model_completion=True).as_long(),
-                         z3.is_true(model.eval(value.poison, model_completion=True)))
+                         z3.is_true(model.eval(value.poison, model_completion=True)),
+                         z3.is_true(model.eval(value.ub, model_completion=True)))
 
 
 def format_value(value):
-    return f"{value.type.name} = {value.value}, poison={str(value.poison).lower()}"
+    result = f"{value.type.name} = {value.value}, poison={str(value.poison).lower()}"
+    if value.ub:
+        result += ", undefined behaviour"
+    return result
 
 
 class Prover:
@@ -79,6 +84,7 @@ class Prover:
         self.known_bits = {}
         self.select_condition = None
         self.shift_counts = []
+        self.divisor = None
         self.before = self.pattern(checked.rule.pattern, introduce=True)
         self.used_mask = None
         if checked.used_bits_binding is not None:
@@ -120,12 +126,12 @@ class Prover:
 
     def query(self, node, *conditions, splits=()):
         if splits:
-            outside = z3.Or(*(z3.UGT(term, limit - 1) for term, limit in splits))
+            outside = z3.Or(*(z3.And(*(term != i for i in values)) for term, values in splits))
             if self.query(node, outside, *conditions) == z3.sat:
                 return z3.sat
             condition = z3.And(*conditions)
-            cases = [[(term, z3.BitVecVal(i, term.size())) for i in range(limit)]
-                     for term, limit in splits]
+            cases = [[(term, z3.BitVecVal(i, term.size())) for i in values]
+                     for term, values in splits]
             for bindings in product(*cases):
                 specialized = z3.simplify(z3.substitute(condition, *bindings))
                 if z3.is_false(specialized):
@@ -155,6 +161,8 @@ class Prover:
                 bits = z3.If(bits, z3.BitVecVal(1, 1), z3.BitVecVal(0, 1))
             return Value(bits, z3.BoolVal(False), self.type_of(node))
         args = [self.pattern(arg, introduce) for arg in node.args]
+        if introduce and node.name == "DivU":
+            self.divisor = args[1].bits
         if introduce and node.name == "Select" and self.select_condition is None:
             self.select_condition = args[0].bits
         if introduce and node.name in {"Shl", "ShrU", "ShrS", "RotL", "RotR"}:
@@ -246,8 +254,10 @@ class Prover:
                                     z3.Implies(z3.Not(operand.poison),
                                                z3.And(operand.bits & zeros == 0,
                                                       operand.bits & ones == ones)))
-                masks = self.known_bits[name]
-                return Calculation(masks[0 if node.name == "known_zeros" else 1], valid)
+                zeros, ones = self.known_bits[name]
+                if node.name == "umax":
+                    return Calculation(~zeros, valid)
+                return Calculation(zeros if node.name == "known_zeros" else ones, valid)
             args = [self.expression(arg) for arg in node.args]
             valid = z3.And(*(arg.valid for arg in args))
             if node.name == "width":
@@ -262,6 +272,21 @@ class Prover:
                 value = z3.RotateLeft(args[0].value, args[1].value)
             elif node.name == "rot_r":
                 value = z3.RotateRight(args[0].value, args[1].value)
+            elif node.name == "shr_s":
+                value = args[0].value >> args[1].value
+                valid = z3.And(valid, z3.ULT(args[1].value, args[0].value.size()))
+            elif node.name in {"div_s", "mod_s"}:
+                left, right = args[0].value, args[1].value
+                if node.name == "div_s":
+                    value = left / right
+                else:
+                    value = z3.SRem(left, right)
+                overflow = z3.And(left == 1 << (left.size() - 1), right == -1)
+                valid = z3.And(valid, right != 0, z3.Not(overflow))
+            elif node.name == "popcount":
+                value = popcount(args[0].value)
+            elif node.name == "lt_s":
+                value = args[0].value < args[1].value
             elif node.name == "mul_high_u":
                 value = mul_high_u(args[0].value, args[1].value)
             elif node.name == "ctz":
@@ -310,9 +335,11 @@ class Prover:
         if self.query(self.checked.rule, self.conditions) == z3.unsat:
             self.error(self.checked.rule, "checks cannot hold for this type instantiation; "
                        "restrict the types with where")
-        if self.query(self.checked.rule, self.conditions, z3.Not(self.before.poison)) == z3.unsat:
-            self.error(self.checked.rule, "source is always poison under its checks for this type "
-                       "instantiation; restrict the types with where")
+        defined = z3.Not(self.before.ub)
+        if self.query(self.checked.rule, self.conditions, defined,
+                      z3.Not(self.before.poison)) == z3.unsat:
+            self.error(self.checked.rule, "source is always poison or undefined under its checks "
+                       "for this type instantiation; restrict the types with where")
         if not refinement:
             return
         self.after = self.pattern(self.checked.rule.replacement)
@@ -322,11 +349,14 @@ class Prover:
         violation = z3.Or(self.after.poison, different)
         splits = ()
         if self.select_condition is not None:
-            splits = [(self.select_condition, 2)]
+            splits = [(self.select_condition, range(2))]
         elif len(self.shift_counts) >= 2:
-            splits = [(count, count.size()) for count in self.shift_counts[:2]]
-        if self.query(self.checked.rule, self.conditions, z3.Not(self.before.poison), violation,
-                      splits=splits) == z3.sat:
+            splits = [(count, range(count.size())) for count in self.shift_counts[:2]]
+        elif self.divisor is not None:
+            splits = [(self.divisor, [1 << i for i in range(self.divisor.size())])]
+        if (self.query(self.checked.rule, self.conditions, defined, self.after.ub) == z3.sat or
+                self.query(self.checked.rule, self.conditions, defined,
+                           z3.Not(self.before.poison), violation, splits=splits) == z3.sat):
             self.error(self.checked.rule, "could not prove refinement", self.solver.model())
 
 

@@ -17,8 +17,7 @@
 #include "../tv.hpp"
 #include "diff.hpp"
 
-// Predefined call targets for fuzzing. All take uint64_t args and return
-// uint64_t so they work uniformly with any integer type passed in registers.
+// Predefined call targets for fuzzing. All return uint64_t.
 extern "C" __attribute__((noinline))
 uint64_t fuzzer_call_1(uint64_t a) { return a * 2654435761ULL; }
 
@@ -28,15 +27,41 @@ uint64_t fuzzer_call_2(uint64_t a, uint64_t b) { return (a + b) ^ (a * b); }
 extern "C" __attribute__((noinline))
 uint64_t fuzzer_call_3(uint64_t a, uint64_t b, uint64_t c) { return (a ^ b) + c; }
 
+extern "C" __attribute__((noinline))
+uint64_t fuzzer_call_7(uint64_t a, uint8_t b, uint16_t c, uint32_t d, uint64_t e, uint32_t f, uint8_t g) {
+  uint64_t result = 0;
+  for (uint64_t value : {a, (uint64_t) b, (uint64_t) c, (uint64_t) d, e, (uint64_t) f, (uint64_t) g}) {
+    result = result * 31 + value;
+  }
+  return result;
+}
+
+extern "C" __attribute__((noinline))
+uint64_t fuzzer_call_10(uint32_t a, uint64_t b, uint8_t c, uint64_t d, uint16_t e, uint64_t f, uint64_t g, uint16_t h, uint32_t i, uint8_t j) {
+  uint64_t result = 0;
+  for (uint64_t value : {(uint64_t) a, b, (uint64_t) c, d, (uint64_t) e, f, g, (uint64_t) h, (uint64_t) i, (uint64_t) j}) {
+    result = result * 31 + value;
+  }
+  return result;
+}
+
 struct FuzzerCallTarget {
   void* fn;
-  size_t arg_count;
+  std::vector<metajit::Type> arg_types;
 };
 
 static const FuzzerCallTarget fuzzer_call_targets[] = {
-  { (void*) fuzzer_call_1, 1 },
-  { (void*) fuzzer_call_2, 2 },
-  { (void*) fuzzer_call_3, 3 },
+  { (void*) fuzzer_call_1, {metajit::Type::Int64} },
+  { (void*) fuzzer_call_2, {metajit::Type::Int64, metajit::Type::Int64} },
+  { (void*) fuzzer_call_3, {metajit::Type::Int64, metajit::Type::Int64, metajit::Type::Int64} },
+  { (void*) fuzzer_call_7, {
+    metajit::Type::Int64, metajit::Type::Int8, metajit::Type::Int16, metajit::Type::Int32,
+    metajit::Type::Int64, metajit::Type::Int32, metajit::Type::Int8
+  } },
+  { (void*) fuzzer_call_10, {
+    metajit::Type::Int32, metajit::Type::Int64, metajit::Type::Int8, metajit::Type::Int64, metajit::Type::Int16,
+    metajit::Type::Int64, metajit::Type::Int64, metajit::Type::Int16, metajit::Type::Int32, metajit::Type::Int8
+  } },
 };
 
 namespace metajit {
@@ -75,9 +100,9 @@ namespace metajit {
           rand() % (sizeof(fuzzer_call_targets) / sizeof(fuzzer_call_targets[0]))
         ];
         std::vector<Value*> args;
-        for (size_t i = 0; i < target.arg_count; i++) {
+        for (Type type : target.arg_types) {
           Value* arg = gen(RandomRange(gen_int_type()));
-          args.push_back(_builder->build_resize_u(arg, Type::Int64));
+          args.push_back(_builder->build_resize_u(arg, type));
         }
         Value* callee = _builder->build_const(Type::Ptr, (uint64_t) target.fn);
         Value* result = _builder->build_call(callee, Type::Int64, args, CallConv::Default);
@@ -381,7 +406,8 @@ namespace metajit {
           try {
             if constexpr (std::is_same_v<DataType, TraceTestData>) {
               OrderBlocks::run(section, BlockOrdering::Topological);
-              check_trace_differential("", section, *_data, false, 4, 256);
+              bool x86_genext = rand() % 2;
+              check_trace_differential("", section, *_data, false, 4, 256, std::nullopt, x86_genext);
             } else {
               check_codegen_differential(
                 "",
@@ -390,8 +416,7 @@ namespace metajit {
                 2048,
                 /*optimize_section_for_interpreter=*/ !_calls,
                 /*verify_x86=*/ true,
-                /*verify_interpreter=*/ !_calls,
-                /*verify_aot=*/ false
+                /*verify_interpreter=*/ !_calls
               );
             }
           } catch (unittest::AssertionError& err) {

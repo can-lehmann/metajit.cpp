@@ -246,12 +246,12 @@ namespace metajit {
         return result.value_or(ValueState::invalid(*_context));
       }
 
-      void store(ValueState pointer, ValueState value) {
+      void store(ValueState pointer, ValueState value, z3::expr enable) {
         assert(pointer.has_provenance());
 
         for (Region& region : _regions) {
           z3::expr in_region = pointer.provenance() == _context->bv_val(region.id, _provenance_width);
-          region.store(pointer.value(), value, in_region);
+          region.store(pointer.value(), value, enable && in_region);
         } 
       }
 
@@ -340,6 +340,26 @@ namespace metajit {
         return result;
       }
 
+      ValueState float_to_int_s(ValueState input, Type to_type) {
+        z3::sort sort = _context.fpa_sort<64>();
+        if (input.type() == Type::Float32) {
+          sort = _context.fpa_sort<32>();
+        }
+        z3::expr mode = z3::to_expr(_context, Z3_mk_fpa_rtz(_context));
+        z3::expr number = input.value().mk_from_ieee_bv(sort);
+        z3::expr truncated = z3::to_expr(_context, Z3_mk_fpa_round_to_integral(_context, mode, number));
+
+        size_t width = type_width(to_type);
+        double bound = uint64_t(1) << (width - 1);
+        z3::expr limit = z3::fpa_to_fpa(_context.fpa_val(bound), sort);
+
+        z3::expr wide = z3::to_expr(_context, Z3_mk_fpa_to_sbv(_context, mode, number, width + 1));
+
+        ValueState result(to_type, wide.extract(width - 1, 0));
+        result.set_poison(input.is_poison() || !(truncated >= -limit && truncated < limit));
+        return result;
+      }
+
       void enter(Block* block, Block* from, z3::expr enable, std::vector<ValueState> args) {
         assert(enable.get_sort().is_bool());
         z3::expr taken = enable && _blocks.at(from).active;
@@ -371,15 +391,22 @@ namespace metajit {
         return result;
       }
 
-      void emit_store(Block* block, const ValueState& ptr_state, Value* value, uint64_t offset) {
+      void emit_store(Block* block, const ValueState& ptr_state, Value* value, uint64_t offset, z3::expr enable) {
         ValueState val_state = emit(value);
         _blocks.at(block).ub = _blocks.at(block).ub ||
-          (_blocks.at(block).active &&
+          (_blocks.at(block).active && enable &&
            (ptr_state.is_poison() || val_state.is_poison()));
         if (ptr_state.has_provenance()) {
           ValueState pointer = ptr_state.add_ptr(offset);
-          memory_state(block).store(pointer, val_state);
+          memory_state(block).store(pointer, val_state, enable);
         }
+      }
+
+      z3::expr emit_enable(Block* block, Value* enable) {
+        ValueState enable_state = emit(enable);
+        _blocks.at(block).ub = _blocks.at(block).ub ||
+          (_blocks.at(block).active && enable_state.is_poison());
+        return enable_state.value().bit2bool(0);
       }
 
       ValueState emit_inst(Inst* inst, Block* block) {
@@ -434,6 +461,13 @@ namespace metajit {
           ValueState result = resize(emit(resize_x->arg(0)), resize_x->type(), false);
           result.set_poison(input_poison(inst));
           return result;
+        } else if (dynmatch(FloatToIntSInst, float_to_int, inst)) {
+          return float_to_int_s(emit(float_to_int->arg(0)), float_to_int->type());
+        } else if (dynmatch(BitCastInst, bit_cast, inst)) {
+          ValueState input = emit(bit_cast->arg(0));
+          ValueState result = resize(input, inst->type(), false);
+          result.set_poison(input.is_poison());
+          return result;
         } else if (dynmatch(LoadInst, load, inst)) {
           ValueState ptr_state = emit(load->arg(0));
           _blocks.at(block).ub = _blocks.at(block).ub ||
@@ -444,7 +478,22 @@ namespace metajit {
           }
           return ValueState(load->type(), _context.bv_val(0, type_width(load->type())));
         } else if (dynmatch(StoreInst, store, inst)) {
-          emit_store(block, emit(store->ptr()), store->value(), store->offset());
+          emit_store(block, emit(store->ptr()), store->value(), store->offset(), _context.bool_val(true));
+        } else if (dynmatch(CondLoadInst, load, inst)) {
+          z3::expr enable = emit_enable(block, load->enable());
+          ValueState ptr_state = emit(load->ptr());
+          _blocks.at(block).ub = _blocks.at(block).ub ||
+            (_blocks.at(block).active && enable && ptr_state.is_poison());
+          ValueState result(load->type(), _context.bv_val(0, type_width(load->type())));
+          if (ptr_state.has_provenance()) {
+            ValueState pointer = ptr_state.add_ptr(load->offset());
+            result = memory_state(block).load(pointer, load->type());
+          }
+          result.set_poison(result.is_poison() || !enable);
+          return result;
+        } else if (dynmatch(CondStoreInst, store, inst)) {
+          z3::expr enable = emit_enable(block, store->enable());
+          emit_store(block, emit(store->ptr()), store->value(), store->offset(), enable);
         } else if (dynmatch(CallInst, call, inst); call && call->callee() == Intrinsic::write_closure) {
           if (call->arg_count() > 2) {
             ValueState ptr_state = emit(call->arg(1));
@@ -452,7 +501,7 @@ namespace metajit {
             for (size_t it = 2; it < call->arg_count(); it++) {
               Value* value = call->arg(it);
               size_t offset = add_record_field(size, value->type());
-              emit_store(block, ptr_state, value, offset);
+              emit_store(block, ptr_state, value, offset, _context.bool_val(true));
             }
           }
         } else if (dynmatch(AddPtrInst, add_ptr, inst)) {
@@ -474,17 +523,20 @@ namespace metajit {
 
         #define binop_divmod(InstType, expression, is_signed) \
           else if (dynamic_cast<InstType*>(inst)) { \
-            z3::expr a = emit(inst->arg(0)).value(); \
-            z3::expr b = emit(inst->arg(1)).value(); \
-            ValueState result(inst->type(), expression); \
-            result.set_poison(input_poison(inst) || \
-                              b == _context.bv_val(0, type_width(inst->type()))); \
+            ValueState a_state = emit(inst->arg(0)); \
+            ValueState b_state = emit(inst->arg(1)); \
+            z3::expr a = a_state.value(); \
+            z3::expr b = b_state.value(); \
+            size_t width = type_width(inst->type()); \
+            z3::expr ub = b_state.is_poison() || b == _context.bv_val(0, width); \
             if (is_signed) { \
-              size_t width = type_width(inst->type()); \
-              result.set_poison(result.is_poison() || \
-                (a == _context.bv_val(uint64_t(1) << (width - 1), width) && \
-                 b == _context.bv_val(type_mask(inst->type()), width))); \
+              ub = ub || (b == _context.bv_val(type_mask(inst->type()), width) && \
+                (a_state.is_poison() || \
+                 a == _context.bv_val(uint64_t(1) << (width - 1), width))); \
             } \
+            _blocks.at(block).ub = _blocks.at(block).ub || (_blocks.at(block).active && ub); \
+            ValueState result(inst->type(), expression); \
+            result.set_poison(a_state.is_poison()); \
             return result; \
           }
 
@@ -555,7 +607,8 @@ namespace metajit {
       }
     public:
       // Returns a Z3 boolean that is true iff any reachable path through the
-      // section hits undefined behavior (branching/storing/loading on poison).
+      // section hits undefined behavior (branching/storing/loading on poison
+      // or an undefined division).
       z3::expr has_ub() const {
         z3::expr result = _context.bool_val(false);
         for (const auto& [block, data] : _blocks) {
@@ -587,6 +640,7 @@ namespace metajit {
           _section(section),
           _context(context) {
         
+        section->order_blocks(BlockOrdering::Topological);
         for (Block* block : *section) {
           _blocks.emplace(block, BlockData(context, block));
         }
@@ -664,9 +718,9 @@ namespace metajit {
     };
 
     // Check that a section with a single Ptr entry arg never exhibits UB
-    // (branching/storing/loading on a poison value) for any possible memory
-    // contents.  Throws std::runtime_error if UB is reachable, or if Z3 times
-    // out (unknown result).
+    // (branching/storing/loading on a poison value or an undefined division)
+    // for any possible memory contents.  Throws std::runtime_error if UB is
+    // reachable, or if Z3 times out (unknown result).
     inline void check_no_ub(Section* section,
                             const std::string& name = "",
                             unsigned timeout_ms = 5000) {
@@ -763,10 +817,10 @@ namespace metajit {
       z3::solver solver(z3_context);
       solver.set("timeout", (unsigned) 5000); // 5 second timeout per query
 
-      // For each output slot, check refinement:
-      // before is NOT UB AND before result is NOT poison AND
-      // (after result IS poison OR values differ)
-      z3::expr counterexample = z3_context.bool_val(false);
+      // Check refinement: before is NOT UB AND (after IS UB OR for some output
+      // slot, before result is NOT poison AND
+      // (after result IS poison OR values differ))
+      z3::expr counterexample = after_cg.has_ub();
       for (const TVTestData::Output& output : data.outputs()) {
         ValueState ptr(Type::Ptr,
           data_ptr.value() + z3_context.bv_val(output.offset, type_width(Type::Ptr)),
@@ -777,17 +831,17 @@ namespace metajit {
         ValueState after_val  = after_cg.exit_memory_state().load(ptr, output.type);
 
         counterexample = counterexample || (
-          !before_cg.has_ub() &&
           !before_val.is_poison() &&
           (after_val.is_poison() || before_val.value() != after_val.value()));
       }
-      solver.add(counterexample.simplify());
+      solver.add((!before_cg.has_ub() && counterexample).simplify());
 
       z3::check_result result = solver.check();
       if (result == z3::sat) {
         z3::model model = solver.get_model();
         std::ostringstream stream;
         stream << "TV refinement counterexample found\n";
+        stream << "Undefined Behavior: " << model.eval(after_cg.has_ub(), true) << "\n";
         stream << "Inputs:\n";
         for (size_t it = 0; it < data.entry_arg_types().size(); it++) {
           ValueState arg = before_cg.emit(before->entry()->arg(1 + it)).eval(model);

@@ -61,12 +61,17 @@ class SemanticsTests(unittest.TestCase):
                 self.assertEqual(result.bits.as_long(), expected)
                 self.assertTrue(z3.is_false(result.poison))
 
-    def test_invalid_arithmetic_produces_poison(self):
+    def test_invalid_division_is_undefined(self):
         for kind, a, b in [
             ("DivS", 128, 255), ("ModS", 128, 255), ("DivU", 10, 0),
             ("ModU", 10, 0), ("DivS", 10, 0), ("ModS", 10, 0),
-            ("Shl", 1, 8), ("ShrS", 1, 255), ("ShrU", 1, 8),
         ]:
+            with self.subTest(kind=kind, a=a, b=b):
+                result = emit(kind, [Value.constant(a, INT8), Value.constant(b, INT8)], INT8)
+                self.assertTrue(z3.is_true(result.ub))
+
+    def test_invalid_shift_produces_poison(self):
+        for kind, a, b in [("Shl", 1, 8), ("ShrS", 1, 255), ("ShrU", 1, 8)]:
             with self.subTest(kind=kind, a=a, b=b):
                 result = emit(kind, [Value.constant(a, INT8), Value.constant(b, INT8)], INT8)
                 self.assertTrue(z3.is_true(result.poison))
@@ -382,7 +387,7 @@ class ProofTests(unittest.TestCase):
             prove("bad: Sub(0, x)\n    => DivS(x, -1)")
         example = raised.exception.counterexample
         self.assertEqual(example.inputs["x"].value, 128)
-        self.assertTrue(example.after.poison)
+        self.assertTrue(example.after.ub)
 
     def test_unsigned_calculation_comparisons(self):
         prove("id: Add(x: T, C)\n    check C >= 0 and C <= -1\n    => Add(x, C)")

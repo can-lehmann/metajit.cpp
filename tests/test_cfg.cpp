@@ -43,37 +43,35 @@ int main(int argc, char** argv) {
 
   for (Type type : {Type::Float32, Type::Float64, Type::Int32, Type::Int64}) {
     suite.test(std::string("entry_argument_") + to_string(type)).run([type]() {
-      for (auto mode : {X86CodeGen::Mode::JIT, X86CodeGen::Mode::AOT}) {
-        Context context;
-        Allocator allocator;
-        Section* section = new Section(context, allocator);
-        Builder builder(section);
-        Block* entry = builder.build_block({type, Type::Ptr});
-        builder.move_to_end(entry);
-        builder.build_store(entry->arg(1), entry->arg(0), AliasingGroup(0), 0);
-        builder.build_exit();
-        section->autoname();
-        section->set_ordering(BlockOrdering::Natural);
+      Context context;
+      Allocator allocator;
+      Section* section = new Section(context, allocator);
+      Builder builder(section);
+      Block* entry = builder.build_block({type, Type::Ptr});
+      builder.move_to_end(entry);
+      builder.build_store(entry->arg(1), entry->arg(0), AliasingGroup(0), 0);
+      builder.build_exit();
+      section->autoname();
+      section->set_ordering(BlockOrdering::Natural);
 
-        CodeHeap heap;
-        uint64_t bits = 0x123456789abcdef0;
-        uint64_t result = 0;
-        if (is_float(type)) {
-          X86CodeGen codegen(section, {Reg::X86_R12(), Reg::X86_R13()}, mode);
-          using Func = void(* [[clang::preserve_none]])(uint64_t, uint64_t*);
-          ((Func) codegen.deploy(heap))(bits, &result);
-        } else {
-          X86CodeGen codegen(section, {Reg::X86_XMM(0), Reg::X86_R12()}, mode);
-          using Func = void(* [[clang::preserve_none]])(double, uint64_t*);
-          ((Func) codegen.deploy(heap))(bit_cast<double>(bits), &result);
-        }
-        unittest_assert(result == (bits & type_mask(type)));
-        delete section;
+      CodeHeap heap;
+      uint64_t bits = 0x123456789abcdef0;
+      uint64_t result = 0;
+      if (is_float(type)) {
+        X86CodeGen codegen(section, {Reg::X86_R12(), Reg::X86_R13()});
+        using Func = void(* [[clang::preserve_none]])(uint64_t, uint64_t*);
+        ((Func) codegen.deploy(heap))(bits, &result);
+      } else {
+        X86CodeGen codegen(section, {Reg::X86_XMM(0), Reg::X86_R12()});
+        using Func = void(* [[clang::preserve_none]])(double, uint64_t*);
+        ((Func) codegen.deploy(heap))(bit_cast<double>(bits), &result);
       }
+      unittest_assert(result == (bits & type_mask(type)));
+      delete section;
     });
   }
 
-  suite.diff_test("entry_argument_spilled_before_first_use").aot(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("entry_argument_spilled_before_first_use").run([](Builder& builder, TestData& data) {
     std::vector<Value*> values;
     for (size_t index = 0; index < 32; index++) {
       values.push_back(builder.build_add(
@@ -163,7 +161,7 @@ int main(int argc, char** argv) {
 
   });
 
-  suite.diff_test("critical_edge").aot(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("critical_edge").run([](Builder& builder, TestData& data) {
     Block* a = builder.build_block();
     Block* b = builder.build_block();
     Block* other = builder.build_block();
@@ -196,7 +194,7 @@ int main(int argc, char** argv) {
     }
   });
 
-  suite.diff_test("critical_backedge").aot(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("critical_backedge").run([](Builder& builder, TestData& data) {
     Block* header = builder.build_block();
     Block* body = builder.build_block();
     Block* end = builder.build_block();
@@ -227,6 +225,78 @@ int main(int argc, char** argv) {
       data.output(value);
     }
   });
+
+  for (bool has_latch : {true, false}) {
+    suite.diff_test(
+      has_latch ? "nested_loop_body_after_outer_latch" : "nested_loop_without_outer_latch"
+    ).run([has_latch](Builder& builder, TestData& data) {
+      Block* outer = builder.build_block();
+      Block* outer_body = builder.build_block();
+      Block* inner = builder.build_block();
+      Block* latch = has_latch ? builder.build_block() : outer;
+      Block* inner_body = builder.build_block();
+      Block* end = builder.build_block();
+
+      Value* zero = builder.build_const(Type::Int64, 0);
+      Value* one = builder.build_const(Type::Int64, 1);
+      Value* i = builder.build_alloca(8, 8);
+      Value* j = builder.build_alloca(8, 8);
+      Value* sum = builder.build_alloca(8, 8);
+      std::vector<Value*> values;
+      for (size_t it = 0; it < 12; it++) {
+        values.push_back(data.input(Type::Int64));
+      }
+      builder.build_store(i, zero, AliasingGroup(0), 0);
+      builder.build_store(sum, zero, AliasingGroup(0), 0);
+      builder.build_jump(outer);
+
+      builder.move_to_end(outer);
+      Value* i_value = builder.build_load(i, Type::Int64, LoadFlags::None, AliasingGroup(0), 0);
+      builder.build_branch(
+        builder.build_lt_u(i_value, builder.build_const(Type::Int64, 3)), outer_body, end
+      );
+
+      builder.move_to_end(outer_body);
+      Value* outer_sum = builder.build_load(sum, Type::Int64, LoadFlags::None, AliasingGroup(0), 0);
+      for (Value* value : values) {
+        outer_sum = builder.build_xor(builder.build_add(outer_sum, value), i_value);
+      }
+      builder.build_store(sum, outer_sum, AliasingGroup(0), 0);
+      builder.build_store(i, builder.build_add(i_value, one), AliasingGroup(0), 0);
+      builder.build_store(j, zero, AliasingGroup(0), 0);
+      builder.build_jump(inner);
+
+      builder.move_to_end(inner);
+      Value* j_value = builder.build_load(j, Type::Int64, LoadFlags::None, AliasingGroup(0), 0);
+      builder.build_branch(
+        builder.build_lt_u(j_value, builder.build_const(Type::Int64, 2)), inner_body, latch
+      );
+
+      if (has_latch) {
+        builder.move_to_end(latch);
+        builder.build_jump(outer);
+      }
+
+      builder.move_to_end(inner_body);
+      std::vector<Value*> inner_values;
+      for (size_t it = 0; it < 12; it++) {
+        inner_values.push_back(data.input(Type::Int64));
+      }
+      Value* inner_sum = builder.build_load(sum, Type::Int64, LoadFlags::None, AliasingGroup(0), 0);
+      for (Value* value : inner_values) {
+        inner_sum = builder.build_xor(builder.build_add(inner_sum, value), j_value);
+      }
+      for (Value* value : inner_values) {
+        inner_sum = builder.build_add(inner_sum, value);
+      }
+      builder.build_store(sum, inner_sum, AliasingGroup(0), 0);
+      builder.build_store(j, builder.build_add(j_value, one), AliasingGroup(0), 0);
+      builder.build_jump(inner);
+
+      builder.move_to_end(end);
+      data.output(builder.build_load(sum, Type::Int64, LoadFlags::None, AliasingGroup(0), 0));
+    });
+  }
 
   suite.diff_test("sum_to").run([](Builder& builder, TestData& data) {
     Block* loop_header = builder.build_block({Type::Int64, Type::Int64}); // (i, sum)

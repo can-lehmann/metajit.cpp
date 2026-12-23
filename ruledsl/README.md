@@ -127,6 +127,19 @@ of `C`. Both arguments and the result share a type. The calculation reduces
 `K` modulo that width. When folding a JITIR rotate, use `check K < width(T)`
 to preserve its out-of-range poison behavior.
 
+`shr_s(C, K)` shifts `C` right arithmetically at its inferred width. Both
+arguments and the result share a type. Like `>>`, it requires `K` to be less
+than that width.
+
+`div_s(C1, C2)` and `mod_s(C1, C2)` divide signed integers at their inferred
+width, rounding toward zero. Both arguments and the result share a type. The
+divisor must be nonzero, and dividing the smallest integer by `-1` is invalid.
+
+`popcount(C)` counts one bits and preserves the input type.
+
+`lt_s(C1, C2)` compares `C1` and `C2` as signed integers at their inferred
+width. It is a condition, like `C1 < C2`.
+
 Compile-time Boolean results remain conditions in calculations and guards.
 When used as IR values, including operands of replacement operations, they
 materialize as `0: Bool` or `1: Bool`. They cannot be used as integer constants
@@ -178,7 +191,10 @@ on the root operation or in a replacement.
 ### KnownBits conditions in Simplify/SimplifyTrace rules
 
 `known_zeros(x)` and `known_ones(x)` return compile-time masks with the same
-type as the matched value `x`. Their argument must be a name bound in the input
+type as the matched value `x`. For unsigned range checks, `umin(x)` and
+`umax(x)` give the smallest and largest values consistent with those bits.
+They equal `known_ones(x)` and `~known_zeros(x)`, respectively, at the width
+of `x`. All four queries take a name bound in the input
 pattern, including a matched constant. Masks can be used in calculations and
 `check` conditions, but cannot influence `where`, even through aliases.
 Fact-dependent rules participate only in simplification matching. The initial
@@ -223,8 +239,10 @@ Every rule is checked automatically during regeneration. Full-value rules must
 preserve the result values whenever the original expression has a defined result;
 UsedBits rules preserve the bits selected by their mask. A rule may
 replace poison with a defined result, but must not turn a defined result into
-poison (this is refinement). The rule must work at every type allowed by its
-pattern and `where` conditions.
+poison (this is refinement). Inputs for which the original expression has
+undefined behaviour, such as a division by zero, are unconstrained; for all
+other inputs the replacement must not introduce undefined behaviour. The rule
+must work at every type allowed by its pattern and `where` conditions.
 
 When a rule is rejected, the error identifies its file, line, name, and failing
 types. A counterexample gives inputs that demonstrate the problem, followed by
@@ -297,7 +315,7 @@ counterexample:
 Move `check C2 != 0` before the division. Checks protect only later
 calculations. Similarly, guard shift calculations with a count below the
 operand width. An invalid calculation is rejected even if the original jitir
-expression would produce poison for those inputs.
+expression would be undefined or produce poison for those inputs.
 
 #### A rule needs a type restriction
 

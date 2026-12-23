@@ -19,12 +19,13 @@ run: main
 test-ruledsl:
 	$(PYTHON) -m unittest discover -s ruledsl -t .
 
-test: test-ruledsl tests/test_bitprovenance tests/test_knownbits tests/test_insts tests/test_interpreter tests/test_clone tests/test_cfg tests/test_fuzzer tests/test_opt tests/test_dead_store_elim tests/test_code_sinking tests/test_simplify_trace tests/test_reentry tests/test_mem2reg tests/test_source tests/test_genext
+test: test-ruledsl tests/test_bitprovenance tests/test_knownbits tests/test_insts tests/test_interpreter tests/test_clone tests/test_osr tests/test_cfg tests/test_fuzzer tests/test_opt tests/test_dead_store_elim tests/test_code_sinking tests/test_simplify_trace tests/test_reentry tests/test_mem2reg tests/test_source tests/test_genext
 	./tests/test_bitprovenance
 	./tests/test_knownbits
 	./tests/test_insts
 	./tests/test_interpreter
 	./tests/test_clone
+	./tests/test_osr
 	./tests/test_cfg
 	./tests/test_fuzzer
 	./tests/test_opt
@@ -69,6 +70,9 @@ tests/test_interpreter: tests/test_interpreter.cpp ${HEADER_FILES} ${TEST_HEADER
 	clang++ ${TEST_CFLAGS} -o $@ $<
 
 tests/test_clone: tests/test_clone.cpp ${HEADER_FILES} ${TEST_HEADER_FILES}
+	clang++ ${TEST_CFLAGS} -o $@ $<
+
+tests/test_osr: tests/test_osr.cpp ${HEADER_FILES} ${TEST_HEADER_FILES}
 	clang++ ${TEST_CFLAGS} -o $@ $<
 
 tests/test_fuzzer: tests/test_fuzzer.cpp ${HEADER_FILES} ${TEST_HEADER_FILES}

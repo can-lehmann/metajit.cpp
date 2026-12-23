@@ -20,6 +20,10 @@
 #define binop_x86_inst(name, lowercase, usedef, is_64_bit, opcode) x86_inst(name, lowercase, usedef, is_64_bit, opcode)
 #endif
 
+#ifndef cond_store_x86_inst
+#define cond_store_x86_inst(name, lowercase, usedef, is_64_bit, opcode) x86_inst(name, lowercase, usedef, is_64_bit, opcode)
+#endif
+
 #ifndef rev_binop_x86_inst
 #define rev_binop_x86_inst(name, lowercase, usedef, is_64_bit, opcode) x86_inst(name, lowercase, usedef, is_64_bit, opcode)
 #endif
@@ -64,6 +68,20 @@ rev_binop_x86_inst(Mov16Mem, mov16_mem, mov_mem_usedef, false, { byte(0x66); rex
 rev_binop_x86_inst(Mov32Mem, mov32_mem, mov_mem_usedef, false, { rex_opt(); byte(0x89); modrm(); })
 rev_binop_x86_inst(Mov64Mem, mov64_mem, mov_mem_usedef, true, { rex_w(); byte(0x89); modrm(); })
 
+ternop_x86_inst(CondMovZX8To64, cond_movzx8to64, { use(vvvv); use(rm); def(reg); }, false, { size_t skip = cond_begin(); rex_w(); byte(0x0f); byte(0xb6); modrm(); cond_end(skip); })
+ternop_x86_inst(CondMovZX16To64, cond_movzx16to64, { use(vvvv); use(rm); def(reg); }, false, { size_t skip = cond_begin(); rex_w(); byte(0x0f); byte(0xb7); modrm(); cond_end(skip); })
+ternop_x86_inst(CondMov32, cond_mov32, { use(vvvv); use(rm); def(reg); }, false, { size_t skip = cond_begin(); rex_opt(); byte(0x8b); modrm(); cond_end(skip); })
+ternop_x86_inst(CondMov64, cond_mov64, { use(vvvv); use(rm); def(reg); }, true, { size_t skip = cond_begin(); rex_w(); byte(0x8b); modrm(); cond_end(skip); })
+ternop_x86_inst(CondMovSS, cond_movss, { use(vvvv); use(rm); def(reg); }, false, { size_t skip = cond_begin(); byte(0xf3); rex_opt(); byte(0x0f); byte(0x10); modrm(); cond_end(skip); })
+ternop_x86_inst(CondMovSD, cond_movsd, { use(vvvv); use(rm); def(reg); }, true, { size_t skip = cond_begin(); byte(0xf2); rex_opt(); byte(0x0f); byte(0x10); modrm(); cond_end(skip); })
+
+cond_store_x86_inst(CondMov8Mem, cond_mov8_mem, { use(vvvv); use(reg); use(rm); }, false, { size_t skip = cond_begin(); rex(); byte(0x88); modrm(); cond_end(skip); })
+cond_store_x86_inst(CondMov16Mem, cond_mov16_mem, { use(vvvv); use(reg); use(rm); }, false, { size_t skip = cond_begin(); byte(0x66); rex_opt(); byte(0x89); modrm(); cond_end(skip); })
+cond_store_x86_inst(CondMov32Mem, cond_mov32_mem, { use(vvvv); use(reg); use(rm); }, false, { size_t skip = cond_begin(); rex_opt(); byte(0x89); modrm(); cond_end(skip); })
+cond_store_x86_inst(CondMov64Mem, cond_mov64_mem, { use(vvvv); use(reg); use(rm); }, true, { size_t skip = cond_begin(); rex_w(); byte(0x89); modrm(); cond_end(skip); })
+cond_store_x86_inst(CondMovSSMem, cond_movss_mem, { use(vvvv); use(reg); use(rm); }, false, { size_t skip = cond_begin(); byte(0xf3); rex_opt(); byte(0x0f); byte(0x11); modrm(); cond_end(skip); })
+cond_store_x86_inst(CondMovSDMem, cond_movsd_mem, { use(vvvv); use(reg); use(rm); }, true, { size_t skip = cond_begin(); byte(0xf2); rex_opt(); byte(0x0f); byte(0x11); modrm(); cond_end(skip); })
+
 imm_binop_x86_inst(Mov8Imm, mov8_imm, { def(rm); }, true, { reg = Reg::phys(0); rex(); byte(0xc6); modrm(); imm_n(1); })
 imm_binop_x86_inst(Mov16Imm, mov16_imm, { def(rm); }, true, { reg = Reg::phys(0); byte(0x66); rex_opt(); byte(0xc7); modrm(); imm_n(2); })
 imm_binop_x86_inst(Mov32Imm, mov32_imm, { def(rm); }, true, { reg = Reg::phys(0); rex_opt(); byte(0xc7); modrm(); imm_n(4); })
@@ -89,6 +107,7 @@ binop_x86_inst(Add64, add64, binop_usedef, true, { rex_w(); byte(0x03); modrm();
 binop_x86_inst(Sub64, sub64, binop_usedef, true, { rex_w(); byte(0x2b); modrm(); })
 unop_x86_inst(Neg64, neg64, imm_usedef, true, { reg = Reg::phys(3); rex_w(); byte(0xf7); modrm(); })
 binop_x86_inst(IMul64, imul64, binop_usedef, true, { rex_w(); byte(0x0f); byte(0xaf); modrm(); })
+x86_inst(IMul64Imm, imul64_imm, mov_usedef, true, { rex_w(); byte(is_sext_imm8<int64_t>(imm.value()) ? 0x6b : 0x69); modrm(); imm_n(is_sext_imm8<int64_t>(imm.value()) ? 1 : 4); })
 unop_x86_inst(Mul64, mul64, { use(rm); }, true, { reg = Reg::phys(4); rex_w(); byte(0xf7); modrm(); })
 
 unop_x86_inst(Div8, div8, { use(rm); }, true, { reg = Reg::phys(6); rex(); byte(0xf6); modrm(); })
@@ -229,6 +248,8 @@ x86_inst(TailJump, tail_jump, { use(rm); }, true, { reg = Reg::phys(4); rex_w();
 
 x86_inst(Comment, comment, {}, false, { })
 
+x86_inst(ReentryPoint, reentry_point_marker, {}, false, { })
+
 binop_x86_inst(AddSS, addss, binop_usedef, false, { byte(0xf3); rex_opt(); byte(0x0f); byte(0x58); modrm(); })
 binop_x86_inst(SubSS, subss, binop_usedef, false, { byte(0xf3); rex_opt(); byte(0x0f); byte(0x5c); modrm(); })
 binop_x86_inst(MulSS, mulss, binop_usedef, false, { byte(0xf3); rex_opt(); byte(0x0f); byte(0x59); modrm(); })
@@ -266,6 +287,7 @@ imm_binop_x86_inst(Test64Imm, test64_imm, cmp_imm_usedef, true, { reg = Reg::phy
 #undef ternop_x86_inst
 #undef x86_inst
 #undef binop_x86_inst
+#undef cond_store_x86_inst
 #undef rev_binop_x86_inst
 #undef imm_binop_x86_inst
 #undef jmp_x86_inst

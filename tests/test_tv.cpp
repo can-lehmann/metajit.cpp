@@ -188,41 +188,41 @@ void test_signed_divmod_poison(TVTestSuite& suite) {
         }, [=](z3::context& context, std::vector<tv::ValueState> args) {
           z3::expr a = args[0].value();
           z3::expr b = args[1].value();
-          tv::ValueState result(type, remainder ? z3::srem(a, b) : a / b);
-          result.set_poison(b == context.bv_val(0, width) ||
-            (a == context.bv_val(minimum, width) && b == context.bv_val(minus_one, width)));
-          return result;
+          return tv::ValueState(type, remainder ? z3::srem(a, b) : a / b);
         });
-      suite.tv_test(prefix + "_zero_divisor").run_valuestate({type},
+      suite.tv_test(prefix + "_symbolic_ub").run_ub({type, type},
         [=](Builder& builder) {
-          return build(builder, builder.entry_arg(0), builder.build_const(type, 0));
+          build(builder, builder.entry_arg(0), builder.entry_arg(1));
+          builder.build_exit();
         }, [=](z3::context& context, std::vector<tv::ValueState> args) {
           z3::expr a = args[0].value();
-          z3::expr zero = context.bv_val(0, width);
-          tv::ValueState result(type, remainder ? z3::srem(a, zero) : a / zero);
-          result.set_poison(context.bool_val(true));
-          return result;
+          z3::expr b = args[1].value();
+          return b == context.bv_val(0, width) ||
+            (a == context.bv_val(minimum, width) && b == context.bv_val(minus_one, width));
+        });
+      suite.tv_test(prefix + "_zero_divisor").run_ub({type},
+        [=](Builder& builder) {
+          build(builder, builder.entry_arg(0), builder.build_const(type, 0));
+          builder.build_exit();
+        }, [=](z3::context& context, std::vector<tv::ValueState>) {
+          return context.bool_val(true);
         });
       struct Boundary {
         const char* name;
         uint64_t a;
         uint64_t b;
-        bool poison;
         uint64_t quotient;
         uint64_t rest;
       };
       for (Boundary boundary : {
-          Boundary{"overflow", minimum, minus_one, true, minimum, 0},
-          Boundary{"minimum_by_one", minimum, 1, false, minimum, 0},
-          Boundary{"adjacent", minimum + 1, minus_one, false, minimum - 1, 0},
-          Boundary{"seven_by_two", 7, 2, false, 3, 1}}) {
+          Boundary{"minimum_by_one", minimum, 1, minimum, 0},
+          Boundary{"adjacent", minimum + 1, minus_one, minimum - 1, 0},
+          Boundary{"seven_by_two", 7, 2, 3, 1}}) {
         suite.tv_test(prefix + "_" + boundary.name).run_valuestate({},
           [=](Builder& builder) {
             return build(builder, builder.build_const(type, boundary.a), builder.build_const(type, boundary.b));
           }, [=](z3::context& context, std::vector<tv::ValueState>) {
-            tv::ValueState result(type, context.bv_val(remainder ? boundary.rest : boundary.quotient, width));
-            result.set_poison(context.bool_val(boundary.poison));
-            return result;
+            return tv::ValueState(type, context.bv_val(remainder ? boundary.rest : boundary.quotient, width));
           });
       }
       suite.tv_test(prefix + "_unsigned_patterns").run_valuestate({},
@@ -241,7 +241,7 @@ void test_signed_divmod_poison(TVTestSuite& suite) {
             builder.build_store(builder.entry_arg(0), result, AliasingGroup(0), 0);
             builder.build_exit();
           }, [=](z3::context& context, std::vector<tv::ValueState>) {
-            return context.bool_val(!freeze);
+            return context.bool_val(true);
           });
       }
     }
@@ -303,6 +303,9 @@ void test_freeze_output_relationship(TVTestSuite& suite) {
           auto bits = codegen.exit_memory_state().load(second_ptr, Type::Int8);
           z3::solver solver(z3_context);
           solver.set("timeout", unsigned(5000));
+          if (division) {
+            solver.add(args[2].value() != 0);
+          }
           solver.add(codegen.has_ub() || raw.is_poison() || bits.is_poison() ||
                      bits.value() != (raw.value() & z3_context.bv_val(2, 8)));
           z3::check_result check_result = solver.check();
@@ -727,41 +730,29 @@ b0(%0: Ptr, %1: Int8):
     return result;
   });
 
-  // Division/modulo by zero produces poison
+  // Division/modulo with a symbolic divisor
   suite.tv_test("divu_nonzero_not_poison").run_valuestate({Type::Int32, Type::Int32}, [](Builder& builder) {
     return builder.build_div_u(builder.entry_arg(0), builder.entry_arg(1));
   }, [](z3::context& context, std::vector<tv::ValueState> args) {
-    tv::ValueState result(Type::Int32, z3::udiv(args[0].value(), args[1].value()));
-    result.set_poison(args[1].value() == context.bv_val(0, 32));
-    return result;
+    return tv::ValueState(Type::Int32, z3::udiv(args[0].value(), args[1].value()));
   });
 
   suite.tv_test("divs_nonzero_not_poison").run_valuestate({Type::Int32, Type::Int32}, [](Builder& builder) {
     return builder.build_div_s(builder.entry_arg(0), builder.entry_arg(1));
   }, [](z3::context& context, std::vector<tv::ValueState> args) {
-    tv::ValueState result(Type::Int32, args[0].value() / args[1].value());
-    result.set_poison(args[1].value() == context.bv_val(0, 32) ||
-      (args[0].value() == context.bv_val(uint64_t(1) << 31, 32) &&
-       args[1].value() == context.bv_val(uint64_t(0xffffffff), 32)));
-    return result;
+    return tv::ValueState(Type::Int32, args[0].value() / args[1].value());
   });
 
   suite.tv_test("modu_nonzero_not_poison").run_valuestate({Type::Int32, Type::Int32}, [](Builder& builder) {
     return builder.build_mod_u(builder.entry_arg(0), builder.entry_arg(1));
   }, [](z3::context& context, std::vector<tv::ValueState> args) {
-    tv::ValueState result(Type::Int32, z3::urem(args[0].value(), args[1].value()));
-    result.set_poison(args[1].value() == context.bv_val(0, 32));
-    return result;
+    return tv::ValueState(Type::Int32, z3::urem(args[0].value(), args[1].value()));
   });
 
   suite.tv_test("mods_nonzero_not_poison").run_valuestate({Type::Int32, Type::Int32}, [](Builder& builder) {
     return builder.build_mod_s(builder.entry_arg(0), builder.entry_arg(1));
   }, [](z3::context& context, std::vector<tv::ValueState> args) {
-    tv::ValueState result(Type::Int32, z3::srem(args[0].value(), args[1].value()));
-    result.set_poison(args[1].value() == context.bv_val(0, 32) ||
-      (args[0].value() == context.bv_val(uint64_t(1) << 31, 32) &&
-       args[1].value() == context.bv_val(uint64_t(0xffffffff), 32)));
-    return result;
+    return tv::ValueState(Type::Int32, z3::srem(args[0].value(), args[1].value()));
   });
 
   // Shifts with amount >= type width produce poison

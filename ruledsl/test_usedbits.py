@@ -70,7 +70,7 @@ class UsedBitsTests(unittest.TestCase):
                 check(source, used_bits=True)
 
     def test_known_bits_queries_rejected(self):
-        for function in ("known_zeros", "known_ones"):
+        for function in ("known_zeros", "known_ones", "umin", "umax"):
             for body in (f"Cunused = {function}(x)", f"check {function}(x) == 0"):
                 source = f"bad: And(x, C) @used_bits(Cused)\n    {body}\n    => x\n"
                 with self.subTest(body=body), self.assertRaisesRegex(TypeCheckError, "KnownBits queries"):

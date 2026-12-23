@@ -243,20 +243,30 @@ class RuleLowerer:
             if node.name in KNOWN_BITS_FUNCTIONS:
                 if not hasattr(self.parent, "facts"):
                     raise ValueError("KnownBits queries require the simplification backend")
-                return member_call(self.parent.facts, node.name, self.values[node.args[0].name])
+                value = self.values[node.args[0].name]
+                if node.name == "umax":
+                    zeros = member_call(self.parent.facts, "known_zeros", value)
+                    return self.mask(node, ir.Unary("~", zeros))
+                if node.name == "umin":
+                    return member_call(self.parent.facts, "known_ones", value)
+                return member_call(self.parent.facts, node.name, value)
             args = tuple(self.expression(arg, inline) for arg in node.args)
             if node.name == "width":
                 expression = call("uint64_t", call("type_width", *args))
             elif node.name == "bits":
                 expression = args[0]
-            elif node.name in {"bit_reverse", "clz"}:
+            elif node.name in {"bit_reverse", "clz", "shr_s", "div_s", "mod_s"}:
                 expression = call("metajit::" + node.name, self.type_of(node), *args)
+            elif node.name == "lt_s":
+                expression = call("metajit::lt_s", self.type_of(node.args[0]), *args)
             elif node.name in {"rot_l", "rot_r"}:
                 count = args[1] if node.name == "rot_l" else ir.Unary("-", args[1])
                 expression = call("metajit::rotate_left", self.type_of(node), args[0], count)
             elif node.name == "mul_high_u":
                 product = ir.Binary("*", call("__uint128_t", args[0]), args[1])
                 expression = call("uint64_t", ir.Binary(">>", product, call("type_width", self.type_of(node))))
+            elif node.name == "popcount":
+                expression = call("uint64_t", call("__builtin_popcountll", *args))
             elif node.name == "ctz":
                 expression = ir.Conditional(
                     ir.Binary("==", args[0], ir.Literal(0)),

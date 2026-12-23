@@ -751,6 +751,346 @@ void trace_builder_failure_store_preserves_forwarding() {
   }
 }
 
+void trace_builder_cond_store_select_forwarding() {
+  Context context;
+  Allocator allocator;
+  Section section(context, allocator);
+  TraceBuilder builder(&section);
+  Block* entry = builder.build_block(std::vector<Type>{Type::Ptr, Type::Bool, Type::Int32});
+  builder.move_to_end(entry);
+  Value* ptr = entry->arg(0);
+  Value* enable = entry->arg(1);
+  Value* old_value = builder.build_const(Type::Int32, 42);
+  Value* other_value = builder.build_const(Type::Int32, 7);
+  builder.build_store(ptr, old_value, -1, 0);
+  builder.build_store(ptr, other_value, -2, 8);
+  builder.build_cond_store(ptr, entry->arg(2), enable, StoreFlags::None, -1, 0);
+
+  Value* forwarded = builder.build_load(ptr, Type::Int32, LoadFlags::None, -1, 0);
+  dynmatch(SelectInst, select, forwarded);
+  unittest_assert(select);
+  unittest_assert(select->cond() == enable);
+  unittest_assert(select->arg(1) == entry->arg(2));
+  unittest_assert(select->arg(2) == old_value);
+
+  unittest_assert(builder.build_load(ptr, Type::Int32, LoadFlags::None, -2, 8) == other_value);
+
+  unittest_assert(builder.build_cond_store(ptr, forwarded, enable, StoreFlags::None, -1, 0) == nullptr);
+
+  Value* true_enable = builder.build_const(Type::Bool, 1);
+  builder.build_cond_store(ptr, other_value, true_enable, StoreFlags::None, -1, 0);
+  unittest_assert(builder.build_load(ptr, Type::Int32, LoadFlags::None, -1, 0) == other_value);
+
+  Value* false_enable = builder.build_const(Type::Bool, 0);
+  unittest_assert(builder.build_cond_store(ptr, old_value, false_enable, StoreFlags::None, -1, 0) == nullptr);
+  unittest_assert(builder.build_load(ptr, Type::Int32, LoadFlags::None, -1, 0) == other_value);
+
+  builder.build_exit();
+  unittest_assert(!section.verify(std::cout));
+}
+
+void check_pass_text(const std::string& input, const std::string& expected, bool dead_store_elim) {
+  Context context;
+  Allocator allocator;
+  std::istringstream stream(input);
+  std::unique_ptr<Section> section(SectionReader<>::read_section(context, allocator, stream));
+  unittest_assert(!section->verify(std::cout));
+  section->order_blocks(BlockOrdering::Dominator);
+  if (dead_store_elim) {
+    DeadStoreElim::run(section.get());
+  } else {
+    Simplify::run(section.get(), 2);
+  }
+  unittest_assert(!section->verify(std::cout));
+  std::stringstream actual;
+  section->write(actual);
+  if (actual.str() != expected) {
+    std::cerr << "Expected:\n" << expected << "\nGot:\n" << actual.str();
+  }
+  unittest_assert(actual.str() == expected);
+}
+
+void test_dead_cond_store_elim() {
+  check_pass_text(R"(section {
+b0(%0: Ptr, %1: Bool, %2: Int32):
+  CondStore %0, %2, %1, flags={}, aliasing=-1, offset=0
+  Store %0, 42:Int32, flags={}, aliasing=-1, offset=0
+  CondStore %0, %2, %1, flags={}, aliasing=-2, offset=0
+  %5 = Load %0, type=Int32, flags={}, aliasing=-2, offset=0
+  CondStore %0, %2, %1, flags={}, aliasing=-3, offset=0
+  Exit
+}
+)", R"(section {
+b0(%0: Ptr, %1: Bool, %2: Int32):
+  Store %0, 42:Int32, flags={}, aliasing=-1, offset=0
+  CondStore %0, %2, %1, flags={}, aliasing=-2, offset=0
+  %5 = Load %0, type=Int32, flags={}, aliasing=-2, offset=0
+  CondStore %0, %2, %1, flags={}, aliasing=-3, offset=0
+  Exit
+}
+)", true);
+}
+
+void trace_builder_cond_store_positive_group_forwarding() {
+  Context context;
+  Allocator allocator;
+  Section section(context, allocator);
+  TraceBuilder builder(&section);
+  Block* entry = builder.build_block(std::vector<Type>{Type::Ptr, Type::Bool, Type::Int32});
+  builder.move_to_end(entry);
+  Value* ptr = entry->arg(0);
+  Value* enable = entry->arg(1);
+  Value* old_value = builder.build_const(Type::Int32, 42);
+  Value* other_value = builder.build_const(Type::Int32, 7);
+
+  builder.build_store(ptr, old_value, 4, 0);
+  builder.build_store(ptr, other_value, 4, 16);
+  builder.build_cond_store(ptr, entry->arg(2), enable, StoreFlags::None, 4, 0);
+
+  Value* forwarded = builder.build_load(ptr, Type::Int32, LoadFlags::None, 4, 0);
+  dynmatch(SelectInst, select, forwarded);
+  unittest_assert(select);
+  unittest_assert(select->cond() == enable);
+  unittest_assert(select->arg(1) == entry->arg(2));
+  unittest_assert(select->arg(2) == old_value);
+
+  unittest_assert(builder.build_load(ptr, Type::Int32, LoadFlags::None, 4, 16) == other_value);
+
+  builder.build_cond_store(ptr, entry->arg(2), enable, StoreFlags::None, 4, 32);
+  Value* unknown = builder.build_load(ptr, Type::Int32, LoadFlags::None, 4, 32);
+  unittest_assert(dynamic_cast<LoadInst*>(unknown));
+
+  unittest_assert(builder.build_load(ptr, Type::Int32, LoadFlags::None, 4, 16) == other_value);
+
+  builder.build_exit();
+  unittest_assert(!section.verify(std::cout));
+}
+
+void trace_builder_cond_load_forwarding() {
+  Context context;
+  Allocator allocator;
+  Section section(context, allocator);
+  TraceBuilder builder(&section);
+  Block* entry = builder.build_block(std::vector<Type>{Type::Ptr, Type::Bool});
+  builder.move_to_end(entry);
+  Value* ptr = entry->arg(0);
+  Value* enable = entry->arg(1);
+  Value* value = builder.build_const(Type::Int32, 42);
+
+  builder.build_store(ptr, value, -1, 0);
+  unittest_assert(builder.build_cond_load(ptr, enable, Type::Int32, LoadFlags::None, -1, 0) == value);
+
+  Value* true_enable = builder.build_const(Type::Bool, 1);
+  Value* loaded = builder.build_cond_load(ptr, true_enable, Type::Int32, LoadFlags::None, -3, 0);
+  unittest_assert(dynamic_cast<LoadInst*>(loaded));
+  unittest_assert(builder.build_load(ptr, Type::Int32, LoadFlags::None, -3, 0) == loaded);
+
+  Value* false_enable = builder.build_const(Type::Bool, 0);
+  Value* disabled = builder.build_cond_load(ptr, false_enable, Type::Int32, LoadFlags::None, -4, 0);
+  unittest_assert(dynamic_cast<Poison*>(disabled));
+
+  builder.build_store(ptr, value, 5, 16);
+  unittest_assert(builder.build_cond_load(ptr, enable, Type::Int32, LoadFlags::None, 5, 16) == value);
+
+  builder.build_exit();
+  unittest_assert(!section.verify(std::cout));
+}
+
+void trace_builder_cond_memory_in_guard() {
+  Context context;
+  Allocator allocator;
+  Section section(context, allocator);
+  TraceBuilder builder(&section);
+  Block* entry = builder.build_block(std::vector<Type>{Type::Ptr, Type::Bool});
+  builder.move_to_end(entry);
+  Value* ptr = entry->arg(0);
+  Value* enable = entry->arg(1);
+  Value* value = builder.build_const(Type::Int32, 42);
+  Value* other_value = builder.build_const(Type::Int32, 7);
+
+  builder.build_store(ptr, value, -1, 0);
+
+  unittest_assert(builder.build_guard_begin(enable));
+  Value* guarded = builder.build_cond_load(ptr, enable, Type::Int32, LoadFlags::None, -1, 0);
+  unittest_assert(dynamic_cast<CondLoadInst*>(guarded));
+  unittest_assert(builder.build_cond_store(ptr, other_value, enable, StoreFlags::None, -1, 0));
+  builder.build_guard_end();
+
+  unittest_assert(builder.build_load(ptr, Type::Int32, LoadFlags::None, -1, 0) == value);
+
+  Value* volatile_load = builder.build_cond_load(ptr, enable, Type::Int32, LoadFlags::Volatile, -2, 0);
+  unittest_assert(dynamic_cast<CondLoadInst*>(volatile_load));
+
+  builder.build_exit();
+  unittest_assert(!section.verify(std::cout));
+}
+
+void trace_builder_cond_memory_add_ptr_folding() {
+  Context context;
+  Allocator allocator;
+  Section section(context, allocator);
+  TraceBuilder builder(&section);
+  Block* entry = builder.build_block(std::vector<Type>{Type::Ptr, Type::Bool});
+  builder.move_to_end(entry);
+  Value* ptr = entry->arg(0);
+  Value* enable = entry->arg(1);
+  Value* value = builder.build_const(Type::Int32, 42);
+  Value* other_value = builder.build_const(Type::Int32, 7);
+  Value* add_ptr = builder.build_add_ptr(ptr, builder.build_const(Type::Int64, 8));
+
+  builder.build_store(ptr, value, 4, 8);
+  unittest_assert(builder.build_cond_load(add_ptr, enable, Type::Int32, LoadFlags::None, 4, 0) == value);
+
+  builder.build_cond_store(add_ptr, other_value, enable, StoreFlags::None, 4, 0);
+  Value* forwarded = builder.build_load(ptr, Type::Int32, LoadFlags::None, 4, 8);
+  dynmatch(SelectInst, select, forwarded);
+  unittest_assert(select);
+  unittest_assert(select->cond() == enable);
+  unittest_assert(select->arg(1) == other_value);
+  unittest_assert(select->arg(2) == value);
+
+  builder.build_exit();
+  unittest_assert(!section.verify(std::cout));
+}
+
+void trace_builder_cond_load_reuses_exact_load() {
+  Context context;
+  Allocator allocator;
+  Section section(context, allocator);
+  TraceBuilder builder(&section);
+  Block* entry = builder.build_block(std::vector<Type>{Type::Ptr, Type::Bool});
+  builder.move_to_end(entry);
+  Value* ptr = entry->arg(0);
+  Value* enable = entry->arg(1);
+
+  Value* loaded = builder.build_load(ptr, Type::Int32, LoadFlags::None, -1, 0);
+  unittest_assert(dynamic_cast<LoadInst*>(loaded));
+  unittest_assert(builder.build_cond_load(ptr, enable, Type::Int32, LoadFlags::None, -1, 0) == loaded);
+
+  builder.init_store(ptr, builder.build_const(Type::Int64, 3), -1, 0);
+  unittest_assert(builder.build_cond_load(ptr, enable, Type::Int32, LoadFlags::None, -1, 0) == loaded);
+
+  Value* unknown = builder.build_cond_load(ptr, enable, Type::Int32, LoadFlags::None, -2, 0);
+  unittest_assert(dynamic_cast<CondLoadInst*>(unknown));
+
+  unittest_assert(builder.build_cond_store(ptr, loaded, enable, StoreFlags::None, -3, 0));
+
+  builder.build_exit();
+  unittest_assert(!section.verify(std::cout));
+}
+
+void trace_builder_cond_store_volatile_and_wildcard() {
+  Context context;
+  Allocator allocator;
+  Section section(context, allocator);
+  TraceBuilder builder(&section);
+  Block* entry = builder.build_block(std::vector<Type>{Type::Ptr, Type::Bool});
+  builder.move_to_end(entry);
+  Value* ptr = entry->arg(0);
+  Value* enable = entry->arg(1);
+  Value* value = builder.build_const(Type::Int32, 42);
+  Value* other_value = builder.build_const(Type::Int32, 7);
+
+  builder.build_store(ptr, value, -1, 0);
+  unittest_assert(builder.build_cond_store(ptr, other_value, enable, StoreFlags::Volatile, -2, 8));
+  Value* reload = builder.build_load(ptr, Type::Int32, LoadFlags::None, -1, 0);
+  unittest_assert(dynamic_cast<LoadInst*>(reload));
+
+  builder.build_store(ptr, value, -3, 16);
+  unittest_assert(builder.build_cond_store(ptr, other_value, enable, StoreFlags::None, 0, 24));
+  Value* reload_wildcard = builder.build_load(ptr, Type::Int32, LoadFlags::None, -3, 16);
+  unittest_assert(dynamic_cast<LoadInst*>(reload_wildcard));
+
+  builder.build_exit();
+  unittest_assert(!section.verify(std::cout));
+}
+
+void trace_builder_cond_store_exact_old_value_from_load() {
+  Context context;
+  Allocator allocator;
+  Section section(context, allocator);
+  TraceBuilder builder(&section);
+  Block* entry = builder.build_block(std::vector<Type>{Type::Ptr, Type::Bool});
+  builder.move_to_end(entry);
+  Value* ptr = entry->arg(0);
+  Value* enable = entry->arg(1);
+  Value* other_value = builder.build_const(Type::Int32, 7);
+
+  Value* loaded = builder.build_load(ptr, Type::Int32, LoadFlags::None, -1, 0);
+  unittest_assert(builder.build_cond_store(ptr, loaded, enable, StoreFlags::None, -1, 0) == nullptr);
+
+  builder.build_cond_store(ptr, other_value, enable, StoreFlags::None, -1, 0);
+  Value* forwarded = builder.build_load(ptr, Type::Int32, LoadFlags::None, -1, 0);
+  dynmatch(SelectInst, select, forwarded);
+  unittest_assert(select);
+  unittest_assert(select->cond() == enable);
+  unittest_assert(select->arg(1) == other_value);
+  unittest_assert(select->arg(2) == loaded);
+
+  Value* wide_value = builder.build_const(Type::Int64, 3);
+  builder.build_store(ptr, other_value, -2, 8);
+  builder.build_cond_store(ptr, wide_value, enable, StoreFlags::None, -2, 8);
+  Value* reload = builder.build_load(ptr, Type::Int64, LoadFlags::None, -2, 8);
+  unittest_assert(dynamic_cast<LoadInst*>(reload));
+
+  builder.build_exit();
+  unittest_assert(!section.verify(std::cout));
+}
+
+void trace_builder_cond_store_positive_group_invalidation() {
+  Context context;
+  Allocator allocator;
+  Section section(context, allocator);
+  TraceBuilder builder(&section);
+  Block* entry = builder.build_block(std::vector<Type>{Type::Ptr, Type::Bool});
+  builder.move_to_end(entry);
+  Value* ptr = entry->arg(0);
+  Value* enable = entry->arg(1);
+  Value* value = builder.build_const(Type::Int32, 42);
+  Value* other_value = builder.build_const(Type::Int32, 7);
+
+  builder.build_store(ptr, value, 4, 0);
+  unittest_assert(builder.build_cond_store(ptr, value, enable, StoreFlags::None, 4, 0) == nullptr);
+
+  Value* near_load = builder.build_load(ptr, Type::Int32, LoadFlags::None, 5, 0);
+  Value* far_load = builder.build_load(ptr, Type::Int32, LoadFlags::None, 5, 64);
+  builder.build_cond_store(ptr, other_value, enable, StoreFlags::None, 5, 0);
+  unittest_assert(builder.build_load(ptr, Type::Int32, LoadFlags::None, 5, 64) == far_load);
+  unittest_assert(builder.build_load(ptr, Type::Int32, LoadFlags::None, 5, 0) != near_load);
+
+  builder.build_exit();
+  unittest_assert(!section.verify(std::cout));
+}
+
+void trace_builder_cond_store_forgets_overlaps() {
+  Context context;
+  Allocator allocator;
+  Section section(context, allocator);
+  TraceBuilder builder(&section);
+  Block* entry = builder.build_block(std::vector<Type>{Type::Ptr, Type::Ptr, Type::Bool});
+  builder.move_to_end(entry);
+  Value* ptr = entry->arg(0);
+  Value* other_ptr = entry->arg(1);
+  Value* enable = entry->arg(2);
+  Value* value = builder.build_const(Type::Int32, 42);
+  Value* wide_value = builder.build_const(Type::Int64, 3);
+
+  builder.build_store(ptr, wide_value, 4, 0);
+  builder.build_cond_store(ptr, value, enable, StoreFlags::None, 4, 4);
+  unittest_assert(dynamic_cast<LoadInst*>(builder.build_load(ptr, Type::Int64, LoadFlags::None, 4, 0)));
+
+  builder.build_store(ptr, value, 5, 8);
+  builder.build_cond_store(ptr, wide_value, enable, StoreFlags::None, 5, 4);
+  unittest_assert(dynamic_cast<LoadInst*>(builder.build_load(ptr, Type::Int32, LoadFlags::None, 5, 8)));
+
+  builder.build_store(ptr, value, 6, 0);
+  builder.build_cond_store(other_ptr, value, enable, StoreFlags::None, 6, 32);
+  unittest_assert(dynamic_cast<LoadInst*>(builder.build_load(ptr, Type::Int32, LoadFlags::None, 6, 0)));
+
+  builder.build_exit();
+  unittest_assert(!section.verify(std::cout));
+}
+
 void trace_builder_positive_load_reuse() {
   Context context;
   Allocator allocator;
@@ -1114,7 +1454,7 @@ void test_fold_mod_u_power_of_two() {
         check_const(folded, type, value % divisor);
       }
     }
-    for (uint64_t divisor : {uint64_t(0), uint64_t(3), uint64_t(5), type_mask(type)}) {
+    for (uint64_t divisor : {uint64_t(0), uint64_t(3), uint64_t(5)}) {
       unittest_assert(dynamic_cast<ModUInst*>(builder.fold_mod_u(input, builder.build_const(type, divisor))));
     }
     unittest_assert(dynamic_cast<ModUInst*>(builder.fold_mod_u(input, block->arg(1))));
@@ -3547,6 +3887,68 @@ void test_fold_select_unselected_poison() {
   }
 }
 
+void check_one_hot_decoder(Type address_type, Type result_type) {
+  unsigned width = type_width(result_type);
+  unsigned prefix_width = width / 2 - 1;
+  for (bool bounded : {true, false}) {
+    Context context;
+    Allocator allocator;
+    Section section(context, allocator);
+    Builder builder(&section);
+    Block* block = builder.build_block({Type::Ptr, address_type});
+    builder.move_to_end(block);
+    Value* addr = block->arg(1);
+    if (bounded) {
+      addr = builder.build_and(addr, builder.build_const(address_type, width - 1));
+    }
+    Value* prefix = builder.build_const(result_type, 0);
+    for (unsigned i = 1; i < width; i++) {
+      Value* match = builder.build_eq(addr, builder.build_const(address_type, i));
+      Value* lane = builder.build_resize_u(match, result_type);
+      if (i == 1) {
+        prefix = lane;
+      } else {
+        lane = builder.build_shl(lane, builder.build_const(result_type, i - 1));
+        prefix = builder.build_or(lane, prefix);
+      }
+      if (i == prefix_width) {
+        builder.build_store(block->arg(0), prefix, 0, 0);
+      }
+    }
+    StoreInst* output = builder.build_store(block->arg(0), prefix, 0, 8);
+    builder.build_exit();
+    section.order_blocks(BlockOrdering::Dominator);
+    Simplify::run(&section, 3);
+    unittest_assert(!section.verify(std::cout));
+    if (bounded) {
+      unittest_assert(dynamic_cast<ShrUInst*>(output->value()));
+    }
+    for (unsigned sample = 0; sample < 258; sample++) {
+      uint64_t raw = sample;
+      if (sample >= 256) {
+        uint64_t high_bit = uint64_t(1) << (type_width(address_type) - 1);
+        raw = sample == 256 ? high_bit | 3 : type_mask(address_type);
+      }
+      uint64_t results[2] = {};
+      Interpreter interpreter(&section, {Interpreter::Bits::constant(results),
+                                        Interpreter::Bits::constant(address_type, raw)});
+      unittest_assert(interpreter.run() == Interpreter::Event::Exit);
+      uint64_t index = bounded ? raw & (width - 1) : raw;
+      uint64_t expected = index >= 1 && index < width ? uint64_t(1) << (index - 1) : 0;
+      unittest_assert(results[0] == (expected & ((uint64_t(1) << prefix_width) - 1)));
+      unittest_assert(results[1] == expected);
+    }
+  }
+}
+
+void test_simplify_one_hot_decoder() {
+  for (Type address : {Type::Int8, Type::Int16, Type::Int32, Type::Int64}) {
+    for (Type result : {Type::Int8, Type::Int16, Type::Int32, Type::Int64}) {
+      check_one_hot_decoder(address, result);
+    }
+  }
+}
+
 void test_knownbits_variable_shift_witness() {
   check_simplify_text(R"(section {
 b0(%0: Ptr, %5787: Int8):
@@ -3597,6 +3999,26 @@ void test_cse_pure_loads_across_guards() {
 
 void test_fold_clz_constant_select();
 
+void test_simplify_constant_enable_cond_memory() {
+  check_pass_text(R"(section {
+b0(%0: Ptr, %1: Int32, %2: Bool):
+  %3 = CondLoad %0, 1:Bool, type=Int32, flags={}, aliasing=1, offset=0
+  %4 = CondLoad %0, 0:Bool, type=Int32, flags={}, aliasing=2, offset=0
+  CondStore %0, %3, 1:Bool, flags={}, aliasing=3, offset=0
+  CondStore %0, %4, 0:Bool, flags={}, aliasing=4, offset=0
+  CondStore %0, %1, %2, flags={}, aliasing=5, offset=0
+  Exit
+}
+)", R"(section {
+b0(%0: Ptr, %1: Int32, %2: Bool):
+  %3 = Load %0, type=Int32, flags={}, aliasing=1, offset=0
+  Store %0, %3, flags={}, aliasing=3, offset=0
+  CondStore %0, %1, %2, flags={}, aliasing=5, offset=0
+  Exit
+}
+)", false);
+}
+
 void test_simplifycfg_transitive_block_arguments() {
   Context context;
   Allocator allocator;
@@ -3643,6 +4065,7 @@ int main(int argc, char** argv) {
   suite.test("saturating use counts").run(test_saturating_use_counts);
   suite.test("saturating use counts saturation").run(test_saturating_use_counts_saturation);
   suite.test("saturating use counts loop").run(test_saturating_use_counts_loop);
+  suite.test("simplify one hot decoder").run(test_simplify_one_hot_decoder);
   suite.test("simplify skip dead").run(test_simplify_skip_dead);
   suite.test("knownbits variable shift witness").run(test_knownbits_variable_shift_witness);
 
@@ -4628,6 +5051,113 @@ b0(%0: Ptr):
 )", builder.section());
   });
 
+  suite.test("simplifycfg jump thread cycle").run([]() {
+    Context context;
+    Allocator allocator;
+    std::istringstream input(R"(section {
+b0(%0: Bool):
+    Branch %0, true_block=b1, false_block=b3
+b1:
+    Jump block=b2
+b2:
+    Jump block=b1
+b3:
+    Exit
+})");
+    Section* section = SectionReader<>::read_section(context, allocator, input);
+    section->set_ordering(BlockOrdering::Natural);
+    check_simplifycfg(R"(section {
+b0(%0: Bool):
+  Branch %0, true_block=b1, false_block=b2
+b1:
+  Jump block=b1
+b2:
+  Exit
+}
+)", section);
+    delete section;
+  });
+
+  suite.test("simplifycfg removes current block").run([]() {
+    Context context;
+    Allocator allocator;
+    std::istringstream input(R"(section {
+b0(%0: Ptr):
+    Branch 0:Bool, true_block=b1, false_block=b3
+b1:
+    Store %0, 1:Int32, flags={}, aliasing=0, offset=0
+    Branch 0:Bool, true_block=b2, false_block=b3
+b2:
+    Store %0, 2:Int32, flags={}, aliasing=0, offset=0
+    Jump block=b1
+b3:
+    Store %0, 3:Int32, flags={}, aliasing=0, offset=0
+    Exit
+})");
+    Section* section = SectionReader<>::read_section(context, allocator, input);
+    section->set_ordering(BlockOrdering::Dominator);
+    check_simplifycfg(R"(section {
+b0(%0: Ptr):
+  Jump block=b1
+b1:
+  Store %0, 3:Int32, flags={}, aliasing=0, offset=0
+  Exit
+}
+)", section);
+    delete section;
+  });
+
+  suite.test("simplifycfg unreachable loop argument").run([]() {
+    Context context;
+    Allocator allocator;
+    std::istringstream input(R"(section {
+b0(%0: Ptr, %1: Bool):
+    Branch 0:Bool, true_block=b1, false_block=b4
+b1:
+    Jump 0:Bool, block=b2
+b2(%2: Bool):
+    Store %0, %2, flags={}, aliasing=0, offset=0
+    Branch %1, true_block=b3, false_block=b4
+b3:
+    Jump %2, block=b2
+b4:
+    Exit
+})");
+    Section* section = SectionReader<>::read_section(context, allocator, input);
+    section->set_ordering(BlockOrdering::Dominator);
+    check_simplifycfg(R"(section {
+b0(%0: Ptr, %1: Bool):
+  Jump block=b1
+b1:
+  Exit
+}
+)", section);
+    delete section;
+  });
+
+  suite.test("simplifycfg remove duplicate edges").run([]() {
+    Context context;
+    Allocator allocator;
+    std::istringstream input(R"(section {
+b0(%0: Bool):
+    Branch 0:Bool, true_block=b1, false_block=b3
+b1:
+    Branch %0, true_block=b2, false_block=b2
+b2:
+    Exit
+b3:
+    Exit
+})");
+    Section* section = SectionReader<>::read_section(context, allocator, input);
+    section->set_ordering(BlockOrdering::Natural);
+    check_simplifycfg(R"(section {
+b0(%0: Bool):
+  Exit
+}
+)", section);
+    delete section;
+  });
+
   suite.test("block order loop").run([]() {
     Context context;
     Allocator allocator;
@@ -4980,6 +5510,17 @@ b1:
   suite.test("trace_builder_positive_load_seed").run(trace_builder_positive_load_seed);
   suite.test("trace_builder_positive_load_barriers").run(trace_builder_positive_load_barriers);
   suite.test("trace_builder_failure_store_preserves_forwarding").run(trace_builder_failure_store_preserves_forwarding);
+  suite.test("trace_builder_cond_store_select_forwarding").run(trace_builder_cond_store_select_forwarding);
+  suite.test("trace_builder_cond_load_forwarding").run(trace_builder_cond_load_forwarding);
+  suite.test("trace_builder_cond_store_positive_group_forwarding").run(trace_builder_cond_store_positive_group_forwarding);
+  suite.test("trace_builder_cond_memory_in_guard").run(trace_builder_cond_memory_in_guard);
+  suite.test("trace_builder_cond_memory_add_ptr_folding").run(trace_builder_cond_memory_add_ptr_folding);
+  suite.test("trace_builder_cond_load_reuses_exact_load").run(trace_builder_cond_load_reuses_exact_load);
+  suite.test("trace_builder_cond_store_volatile_and_wildcard").run(trace_builder_cond_store_volatile_and_wildcard);
+  suite.test("trace_builder_cond_store_exact_old_value_from_load").run(trace_builder_cond_store_exact_old_value_from_load);
+  suite.test("trace_builder_cond_store_positive_group_invalidation").run(trace_builder_cond_store_positive_group_invalidation);
+  suite.test("trace_builder_cond_store_forgets_overlaps").run(trace_builder_cond_store_forgets_overlaps);
+  suite.test("dead cond store elim").run(test_dead_cond_store_elim);
   suite.test("trace_builder_failure_load_bypasses_forwarding").run(trace_builder_failure_load_bypasses_forwarding);
   suite.test("trace_builder_false_guard").run(trace_builder_false_guard);
 
@@ -5007,6 +5548,7 @@ b1:
   });
 
   suite.test("fold clz constant select").run(test_fold_clz_constant_select);
+  suite.test("simplify constant enable cond memory").run(test_simplify_constant_enable_cond_memory);
   suite.test("simplifycfg transitive block arguments").run(test_simplifycfg_transitive_block_arguments);
 
   return suite.finish();

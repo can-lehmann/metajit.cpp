@@ -97,13 +97,6 @@ namespace metajit {
       return !(*this == other);
     }
 
-    bool operator<(const Reg& other) const {
-      if (_kind != other._kind) {
-        return _kind < other._kind;
-      }
-      return _id < other._id;
-    }
-
     void write(std::ostream& stream) const {
       switch (_kind) {
         case Kind::Invalid:
@@ -167,10 +160,7 @@ namespace metajit {
     using RM = std::variant<std::monostate, Reg, Mem>;
     using Imm = std::variant<std::monostate, uint64_t, X86Block*, Reg>;
   private:
-    static constexpr uint32_t NO_VREG = ~uint32_t(0);
-
     Kind _kind;
-    uint32_t _completed_vreg = NO_VREG;
     Reg _reg;
     RM _rm;
     Imm _imm;
@@ -200,18 +190,6 @@ namespace metajit {
 
     size_t name() const { return _name; }
     void set_name(size_t name) { _name = name; }
-
-    Reg completed_vreg() const {
-      if (_completed_vreg == NO_VREG) {
-        return Reg();
-      }
-      return Reg::virt(_completed_vreg);
-    }
-
-    void set_completed_vreg(Reg reg) {
-      assert(reg.is_virtual() && reg.id() < NO_VREG);
-      _completed_vreg = reg.id();
-    }
 
     template <class Fn>
     void visit_regs(const Fn& fn) {
@@ -306,8 +284,6 @@ namespace metajit {
     X86Inst* first() { return _insts.first(); }
     X86Inst* last() { return _insts.last(); }
 
-    auto rev_range() { return _insts.rev_range(); }
-
     X86Block* loop() const { return _loop; }
     void set_loop(X86Block* loop) { _loop = loop; }
 
@@ -376,6 +352,11 @@ namespace metajit {
     Reg ret;
   };
 
+  struct X86ReentryPointData {
+    size_t index = 0;
+    lwir::Span<Reg> args;
+  };
+
   class X86InstBuilder {
   private:
     Allocator& _allocator;
@@ -423,6 +404,11 @@ namespace metajit {
         return &build(X86Inst::Kind::kind).set_reg(dst).set_rm(src); \
       }
     
+    #define cond_store_x86_inst(kind, name, ...) \
+      X86Inst* name(X86Inst::RM dst, Reg src, Reg enable) { \
+        return &build(X86Inst::Kind::kind).set_rm(dst).set_reg(src).set_vvvv(enable); \
+      }
+
     #define rev_binop_x86_inst(kind, name, ...) \
       X86Inst* name(X86Inst::RM dst, Reg src) { \
         return &build(X86Inst::Kind::kind).set_rm(dst).set_reg(src); \
@@ -462,11 +448,19 @@ namespace metajit {
       return &build(X86Inst::Kind::Lea64).set_reg(dst).set_rm(src);
     }
 
+    X86Inst* imul64_imm(Reg dst, X86Inst::RM src, X86Inst::Imm imm) {
+      return &build(X86Inst::Kind::IMul64Imm).set_reg(dst).set_rm(src).set_imm(imm);
+    }
+
     X86Inst* comment(const std::string& text) {
       char* data = (char*) _allocator.alloc(text.size() + 1, alignof(char));
       std::copy(text.c_str(), text.c_str() + text.size(), data);
       data[text.size()] = '\0';
       return &build(X86Inst::Kind::Comment).set_data(data);
+    }
+
+    X86Inst* reentry_point_marker(X86ReentryPointData* data) {
+      return &build(X86Inst::Kind::ReentryPoint).set_data(data);
     }
 
     lwir::Span<Reg> alloc_regs(size_t count) {
@@ -531,6 +525,9 @@ namespace metajit {
       }
     }
 
+    size_t int_arg_count() const { return _arg_regs.size(); }
+    size_t float_arg_count() const { return sizeof(fp_arg_regs) / sizeof(fp_arg_regs[0]); }
+
     Reg int_arg(size_t index) const { return _arg_regs.at(index); }
     Reg float_arg(size_t index) const {
       return lwir::Span<const Reg>(fp_arg_regs, sizeof(fp_arg_regs) / sizeof(fp_arg_regs[0])).at(index);
@@ -577,10 +574,6 @@ namespace metajit {
 
   class X86CodeGen: public Pass<X86CodeGen> {
   public:
-    enum class Mode {
-      JIT, AOT
-    };
-
     struct Stats {
       Timer total;
       Timer isel;
@@ -650,20 +643,20 @@ namespace metajit {
       Reg fixed;
       Interval interval;
       Reg current_reg;
+      X86Inst* def = nullptr;
       size_t stack_offset = ~size_t(0);
     };
-
-    struct Definition {
-      X86Block* block = nullptr;
-      X86Inst* prev = nullptr;
-      Reg preg;
-      size_t name = 0;
-      bool is_stored = false;
+  public:
+    struct ReentryPointRecord {
+      ReentryPointInst* inst = nullptr;
+      std::vector<size_t> arg_offsets;
+      size_t code_offset = 0;
     };
+  private:
+    std::vector<ReentryPointRecord> _reentry_points;
 
     Section* _section;
     Allocator& _allocator;
-    Mode _mode;
     const SymbolMap& _symbols;
 
     std::vector<X86Block*> _blocks;
@@ -675,13 +668,43 @@ namespace metajit {
     NameMap<Reg> _vregs;
     lwir::Span<Reg> _input_vregs;
     std::vector<VRegInfo> _vreg_info;
-    std::vector<Definition> _definitions;
 
     #ifdef METAJIT_STATS
     Stats _stats;
     #endif
     
+    void move_call_arg(Reg dst, Value* value) {
+      if (dynamic_cast<Const*>(value)) {
+        move(dst, vreg(value));
+        return;
+      }
+      switch (type_size(value->type())) {
+        case 1: _builder.movzx8to64(dst, vreg(value)); break;
+        case 2: _builder.movzx16to64(dst, vreg(value)); break;
+        default: move(dst, vreg(value)); break;
+      }
+    }
+
+    static size_t stack_arg_count(CallInst* call) {
+      if (call->callee() == Intrinsic::write_closure) {
+        return 0;
+      }
+      CallConvInfo info(call->call_conv());
+      size_t int_count = 0;
+      size_t float_count = 0;
+      for (size_t it = 1; it < call->args().size(); it++) {
+        if (is_float(call->arg(it)->type())) {
+          float_count++;
+        } else {
+          int_count++;
+        }
+      }
+      return int_count - std::min(int_count, info.int_arg_count()) +
+             float_count - std::min(float_count, info.float_arg_count());
+    }
+
     void memory_deps() {
+      size_t max_stack_args = 0;
       for (Block* block : *_section) {
         std::unordered_map<AliasingGroup, void*> last_store;
         void* last_clobber = block;
@@ -715,7 +738,21 @@ namespace metajit {
             } else {
               last_store[store->aliasing()] = store;
             }
+          } else if (dynmatch(CondStoreInst, store, inst)) {
+            _memory_deps[inst] = (void*) block;
+            last_write = store;
+            if (store->aliasing() == 0) {
+              last_clobber = store;
+              last_store.clear();
+            } else {
+              last_store[store->aliasing()] = store;
+            }
           } else if (dynmatch(CallInst, call, inst)) {
+            max_stack_args = std::max(max_stack_args, stack_arg_count(call));
+            if (!call->has_side_effect()) {
+              _memory_deps[inst] = nullptr;
+              continue;
+            }
             _memory_deps[inst] = (void*) block;
             last_write = call;
             if (call->aliasing() == 0) {
@@ -730,6 +767,9 @@ namespace metajit {
 
           #undef find_dep
         }
+      }
+      if (max_stack_args > 0) {
+        _stack_offset_alloc.alloc_bytes(8 * max_stack_args);
       }
     }
 
@@ -807,6 +847,16 @@ namespace metajit {
             assert(false && "Unsupported constant type");
         }
         return reg;
+      } else if (dynmatch(Poison, poison, value)) {
+        Reg reg = vreg(poison->type());
+        if (is_float(poison->type())) {
+          Reg tmp = vreg();
+          _builder.mov64_imm(tmp, uint64_t(0));
+          _builder.movq(reg, tmp);
+        } else {
+          _builder.mov64_imm(reg, uint64_t(0));
+        }
+        return reg;
       } else if (dynmatch(Symbol, symbol, value)) {
         Reg reg = vreg();
         std::string name(symbol->symbol().data(), symbol->symbol().size());
@@ -850,8 +900,20 @@ namespace metajit {
       }
     }
 
-    void build_add(Reg dst, Type type, Value* a, Value* b) {
-      if (dynamic_cast<ShlInst*>(a) || dynamic_cast<MulInst*>(a)) {
+    Inst* single_use(Value* value) const {
+      if (!value->is_inst()) {
+        return nullptr;
+      }
+      Inst* inst = static_cast<Inst*>(value);
+      if (_use_counts.at(inst) != 1) {
+        return nullptr;
+      }
+      return inst;
+    }
+
+    X86Inst::Mem build_add_mem(Type type, Value* a, Value* b) {
+      Inst* lhs = single_use(a);
+      if (!dynamic_cast<Const*>(b) && (dynamic_cast<ShlInst*>(lhs) || dynamic_cast<MulInst*>(lhs))) {
         std::swap(a, b);
       }
       X86Inst::Mem mem;
@@ -862,7 +924,7 @@ namespace metajit {
             sign_extend_imm(constant_b)
           );
         }
-      } else if (dynmatch(MulInst, mul, b)) {
+      } else if (dynmatch(MulInst, mul, single_use(b))) {
         if (dynmatch(Const, constant_scale, mul->arg(1))) {
           if (constant_scale->value() == 2 ||
               constant_scale->value() == 4 ||
@@ -875,9 +937,9 @@ namespace metajit {
             );
           }
         }
-      } else if (dynmatch(ShlInst, shift, b)) {
+      } else if (dynmatch(ShlInst, shift, single_use(b))) {
         if (dynmatch(Const, amount, shift->arg(1))) {
-          if (a->is_named() && type_size(type) >= 4 && shift->type() == type &&
+          if (a->is_named() && type_size(type) >= 4 &&
               amount->value() >= 1 && amount->value() <= 3) {
             mem = X86Inst::Mem(vreg(a), size_t(1) << amount->value(), vreg(shift->arg(0)), 0);
           }
@@ -892,7 +954,10 @@ namespace metajit {
           0
         );
       }
+      return mem;
+    }
 
+    void build_lea(Reg dst, Type type, X86Inst::Mem mem) {
       if (type_size(type) <= 4) {
         _builder.lea32(dst, mem);
       } else {
@@ -900,20 +965,21 @@ namespace metajit {
       }
     }
 
+    void build_add(Reg dst, Type type, Value* a, Value* b) {
+      build_lea(dst, type, build_add_mem(type, a, b));
+    }
+
     void build_test(Value* cond) {
       assert(cond->type() == Type::Bool);
-      if (dynmatch(AndInst, and_inst, cond)) {
-        if (_use_counts.at(and_inst) == 1) {
-          _builder.test8(vreg(and_inst->arg(0)), vreg(and_inst->arg(1)));
-          return;
-        }
-      } else if (dynmatch(XorInst, xor_inst, cond)) {
-        if (_use_counts.at(xor_inst) == 1) {
-          _builder.cmp8(vreg(xor_inst->arg(0)), vreg(xor_inst->arg(1)));
-          return;
-        }
-      } else if (dynmatch(ResizeXInst, resize, cond)) {
-        if (dynmatch(ShrUInst, shift, resize->arg(0))) {
+      Inst* pred = single_use(cond);
+      if (dynmatch(AndInst, and_inst, pred)) {
+        _builder.test8(vreg(and_inst->arg(0)), vreg(and_inst->arg(1)));
+        return;
+      } else if (dynmatch(XorInst, xor_inst, pred)) {
+        _builder.cmp8(vreg(xor_inst->arg(0)), vreg(xor_inst->arg(1)));
+        return;
+      } else if (dynamic_cast<ResizeUInst*>(pred) || dynamic_cast<ResizeXInst*>(pred)) {
+        if (dynmatch(ShrUInst, shift, single_use(pred->arg(0)))) {
           if (dynmatch(Const, amount, shift->arg(1))) {
             if (amount->value() < 32 && amount->value() < type_width(shift->arg(0)->type())) {
               _builder.test32_imm(vreg(shift->arg(0)), uint64_t(1) << amount->value());
@@ -921,7 +987,7 @@ namespace metajit {
             }
           }
         }
-        _builder.test32_imm(vreg(resize->arg(0)), uint64_t(1));
+        _builder.test32_imm(vreg(pred->arg(0)), uint64_t(1));
         return;
       }
       _builder.test8_imm(vreg(cond), (uint64_t) 1);
@@ -930,7 +996,7 @@ namespace metajit {
     void build_cmp_eq(Value* a, Value* b) {
       if (dynmatch(Const, zero, b)) {
         if (zero->value() == 0) {
-          if (dynmatch(AndInst, masked, a)) {
+          if (dynmatch(AndInst, masked, single_use(a))) {
             if (dynmatch(Const, mask, masked->arg(1))) {
               if (type_size(a->type()) <= 4) {
                 _builder.test32_imm(vreg(masked->arg(0)), mask->value());
@@ -1000,8 +1066,7 @@ namespace metajit {
     }
 
     void build_cmov(Reg res, Type type, Value* cond, Reg then) {
-      if (cond->is_inst()) {
-        Inst* pred_inst = (Inst*) cond;
+      if (Inst* pred_inst = single_use(cond)) {
         if (dynamic_cast<EqInst*>(pred_inst) ||
             dynamic_cast<LtSInst*>(pred_inst) ||
             dynamic_cast<LtUInst*>(pred_inst)) {
@@ -1054,12 +1119,26 @@ namespace metajit {
       return {a, b};
     }
 
-    void build_store(X86Inst::Mem mem, Value* value) {
-      if (value->type() == Type::Bool && value->is_named() &&
-          _use_counts.at((NamedValue*) value) == 1) {
-        if (build_cmp_setcc(mem, value)) {
-          return;
+    X86Inst::Mem build_mem(Value* ptr, uint64_t offset) {
+      if (dynmatch(AddPtrInst, add_ptr, single_use(ptr))) {
+        X86Inst::Mem mem = build_add_mem(Type::Ptr, add_ptr->ptr(), add_ptr->offset());
+        uint64_t disp = offset + (int64_t) mem.disp;
+        if (is_sext_imm32(Type::Int64, disp)) {
+          mem.disp = disp;
+          return mem;
         }
+      }
+      if (is_sext_imm32(Type::Int64, offset)) {
+        return X86Inst::Mem(vreg(ptr), offset);
+      }
+      Reg index = vreg();
+      _builder.mov64_imm64(index, offset);
+      return X86Inst::Mem(vreg(ptr), 1, index, 0);
+    }
+
+    void build_store(X86Inst::Mem mem, Value* value) {
+      if (value->type() == Type::Bool && build_cmp_setcc(mem, single_use(value))) {
+        return;
       }
 
       switch (value->type()) {
@@ -1096,19 +1175,31 @@ namespace metajit {
     }
 
     void isel(Inst* inst, Block* block) {
-      if (dynmatch(FreezeInst, freeze, inst)) {
+      if (dynmatch(ReentryPointInst, reentry_point, inst)) {
+        X86ReentryPointData* data = new (_allocator.alloc<X86ReentryPointData>()) X86ReentryPointData();
+        data->index = _reentry_points.size();
+        data->args = _builder.alloc_regs(reentry_point->arg_count());
+        for (size_t it = 0; it < reentry_point->arg_count(); it++) {
+          data->args[it] = vreg(reentry_point->arg(it));
+        }
+        _reentry_points.push_back(ReentryPointRecord{reentry_point, {}, 0});
+        _builder.reentry_point_marker(data);
+      } else if (dynmatch(FreezeInst, freeze, inst)) {
         move(vreg(inst), vreg(freeze->arg(0)));
+        if (freeze->type() == Type::Bool) {
+          _builder.and32_imm(vreg(inst), uint64_t(1));
+        }
       } else if (dynmatch(PromoteInst, promote, inst)) {
         move(vreg(inst), vreg(promote->arg(0)));
       } else if (dynmatch(AssumeConstInst, assume_const, inst)) {
         move(vreg(inst), vreg(assume_const->arg(0)));
-      } else if (dynmatch(PtrToIntInst, ptr_to_int, inst)) {
-        switch (type_size(ptr_to_int->type())) {
-          case 1: _builder.movzx8to64(vreg(inst), vreg(ptr_to_int->arg(0))); break;
-          case 2: _builder.movzx16to64(vreg(inst), vreg(ptr_to_int->arg(0))); break;
-          case 4: _builder.mov32(vreg(inst), vreg(ptr_to_int->arg(0))); break;
-          case 8: _builder.mov64(vreg(inst), vreg(ptr_to_int->arg(0))); break;
-          default: assert(false && "Unsupported pointer conversion type");
+      } else if (dynmatch(BitCastInst, bit_cast, inst)) {
+        if (is_float(bit_cast->type()) == is_float(bit_cast->arg(0)->type())) {
+          move(vreg(inst), vreg(bit_cast->arg(0)));
+        } else if (is_float(bit_cast->type())) {
+          _builder.movq(vreg(inst), vreg(bit_cast->arg(0)));
+        } else {
+          _builder.movq_to_gp(vreg(inst), vreg(bit_cast->arg(0)));
         }
       } else if (dynmatch(SelectInst, select, inst)) {
         if (is_float(select->type())) {
@@ -1191,7 +1282,7 @@ namespace metajit {
             assert(false && "Unsupported float_to_int_s source type");
         }
       } else if (dynmatch(LoadInst, load, inst)) {
-        X86Inst::Mem mem(vreg(load->arg(0)), load->offset());
+        X86Inst::Mem mem = build_mem(load->arg(0), load->offset());
         switch (load->type()) {
           case Type::Bool:
           case Type::Int8: _builder.movzx8to64(vreg(inst), mem); break;
@@ -1204,17 +1295,48 @@ namespace metajit {
           default:
             assert(false && "Unsupported load type");
         }
+      } else if (dynmatch(CondLoadInst, load, inst)) {
+        X86Inst::Mem mem = build_mem(load->ptr(), load->offset());
+        Reg enable = vreg(load->enable());
+        switch (load->type()) {
+          case Type::Bool:
+          case Type::Int8: _builder.cond_movzx8to64(vreg(inst), enable, mem); break;
+          case Type::Int16: _builder.cond_movzx16to64(vreg(inst), enable, mem); break;
+          case Type::Int32: _builder.cond_mov32(vreg(inst), enable, mem); break;
+          case Type::Ptr:
+          case Type::Int64: _builder.cond_mov64(vreg(inst), enable, mem); break;
+          case Type::Float32: _builder.cond_movss(vreg(inst), enable, mem); break;
+          case Type::Float64: _builder.cond_movsd(vreg(inst), enable, mem); break;
+          default:
+            assert(false && "Unsupported load type");
+        }
+      } else if (dynmatch(CondStoreInst, store, inst)) {
+        X86Inst::Mem mem = build_mem(store->ptr(), store->offset());
+        Reg value = vreg(store->value());
+        Reg enable = vreg(store->enable());
+        switch (store->value()->type()) {
+          case Type::Bool:
+          case Type::Int8: _builder.cond_mov8_mem(mem, value, enable); break;
+          case Type::Int16: _builder.cond_mov16_mem(mem, value, enable); break;
+          case Type::Int32: _builder.cond_mov32_mem(mem, value, enable); break;
+          case Type::Ptr:
+          case Type::Int64: _builder.cond_mov64_mem(mem, value, enable); break;
+          case Type::Float32: _builder.cond_movss_mem(mem, value, enable); break;
+          case Type::Float64: _builder.cond_movsd_mem(mem, value, enable); break;
+          default:
+            assert(false && "Unsupported store type");
+        }
       } else if (dynmatch(StoreInst, store, inst)) {
-        X86Inst::Mem mem(vreg(store->arg(0)), store->offset());
-        if (dynmatch(AddInst, add, store->arg(1))) {
+        X86Inst::Mem mem = build_mem(store->arg(0), store->offset());
+        if (dynmatch(AddInst, add, single_use(store->arg(1))); add && !store->is_volatile()) {
           LoadInst* load_arg = nullptr;
           Value* other_arg = nullptr;
 
           #define find_load(load_index, other_index) \
-            if (dynmatch(LoadInst, load, add->arg(load_index))) { \
+            if (dynmatch(LoadInst, load, single_use(add->arg(load_index)))) { \
               bool exact_aliasing_matches = load->aliasing() == store->aliasing() && load->aliasing() < 0; \
               bool ptr_offset_matches = load->arg(0) == store->arg(0) && load->offset() == store->offset(); \
-              if (_memory_deps.at(load) == _memory_deps.at(store) && (exact_aliasing_matches || ptr_offset_matches)) { \
+              if (!load->is_volatile() && _memory_deps.at(load) == _memory_deps.at(store) && (exact_aliasing_matches || ptr_offset_matches)) { \
                 load_arg = load; \
                 other_arg = add->arg(other_index); \
               } \
@@ -1291,6 +1413,18 @@ namespace metajit {
         _builder.mov64(vreg(inst), rdx);
         _builder.pseudo_use(rax);
       } else if (dynmatch(MulInst, mul, inst)) {
+        if (dynmatch(Const, constant_b, mul->arg(1))) {
+          uint64_t value = constant_b->value();
+          if (value == 3 || value == 5 || value == 9) {
+            Reg a = vreg(mul->arg(0));
+            build_lea(vreg(inst), inst->type(), X86Inst::Mem(a, value - 1, a, 0));
+            return;
+          } else if (is_sext_imm32(constant_b)) {
+            _builder.imul64_imm(vreg(inst), vreg(mul->arg(0)), sign_extend_imm(constant_b));
+            return;
+          }
+        }
+
         auto [a, b] = commutative_args(inst);
         _builder.mov64(vreg(inst), vreg(a));
         _builder.imul64(vreg(inst), vreg(b));
@@ -1366,10 +1500,10 @@ namespace metajit {
       } else if (dynmatch(AndInst, and_inst, inst)) {
         auto [a, b] = commutative_args(inst);
         if (__builtin_cpu_supports("bmi")) {
-          if (dynamic_cast<Const*>(a) || is_not(b)) {
+          if (dynamic_cast<Const*>(a) || is_not(single_use(b))) {
             std::swap(a, b);
           }
-          if (XorInst* inversion = is_not(a)) {
+          if (XorInst* inversion = is_not(single_use(a))) {
             if (inst->type() == Type::Int64) {
               _builder.andn64(vreg(inst), vreg(inversion->arg(0)), vreg(b));
             } else {
@@ -1380,13 +1514,11 @@ namespace metajit {
         }
 
         if (dynmatch(Const, constant_b, b)) {
-          Inst* shift = dynamic_cast<ShrUInst*>(a);
-          if (!shift) {
-            shift = dynamic_cast<ShrSInst*>(a);
-          }
+          Inst* shift = single_use(a);
           uint64_t mask = constant_b->value();
           if (__builtin_cpu_supports("bmi") && mask && (mask & (mask + 1)) == 0 &&
-              shift && _use_counts.at(shift) == 1 && _vregs.at(shift).is_invalid()) {
+              (dynamic_cast<ShrUInst*>(shift) || dynamic_cast<ShrSInst*>(shift)) &&
+              _vregs.at(shift).is_invalid()) {
             if (dynmatch(Const, amount, shift->arg(1))) {
               size_t width = type_width(inst->type());
               size_t start = amount->value();
@@ -1724,20 +1856,35 @@ namespace metajit {
 
         assert(call->arg_count() >= 1);
 
-        lwir::Span<Reg> args = _builder.alloc_regs(call->args().size() - 1);
+        size_t stack_args = stack_arg_count(call);
+        assert(stack_args == 0 || !call->flags().has(CallFlags::MustTail));
+        lwir::Span<Reg> args = _builder.alloc_regs(call->args().size() - 1 - stack_args);
+        size_t arg_index = 0;
+        size_t stack_index = 0;
         size_t int_index = 0;
         size_t float_index = 0;
         for (size_t it = 1; it < call->args().size(); it++) {
           Type type = call->arg(it)->type();
           Reg preg;
+          if (is_float(type) ? float_index == info.float_arg_count() : int_index == info.int_arg_count()) {
+            X86Inst::Mem mem(fix_to_preg(vreg(), Reg::X86_RSP()), (int32_t) (8 * stack_index++));
+            if (type_size(type) < 4) {
+              Reg arg_reg = vreg(type);
+              move_call_arg(arg_reg, call->arg(it));
+              _builder.mov32_mem(mem, arg_reg);
+            } else {
+              build_store(mem, call->arg(it));
+            }
+            continue;
+          }
           if (is_float(type)) {
             preg = info.float_arg(float_index++);
           } else {
             preg = info.int_arg(int_index++);
           }
           Reg arg_reg = fix_to_preg(vreg(type), preg);
-          move(arg_reg, vreg(call->arg(it)));
-          args[it - 1] = arg_reg;
+          move_call_arg(arg_reg, call->arg(it));
+          args[arg_index++] = arg_reg;
         }
 
         RegClass ret_class = reg_class(call->type());
@@ -1765,19 +1912,17 @@ namespace metajit {
           move(vreg(call), ret_reg);
         }
 
-        _stack_offset_alloc.require_call_alignment();
+        _stack_offset_alloc.require_alignment(16);
       } else if (dynmatch(BranchInst, branch, inst)) {
-        if (branch->arg(0)->is_inst()) {
-          Inst* pred_inst = (Inst*) branch->arg(0);
+        Value* cond = branch->cond();
+        Block* true_block = branch->true_block();
+        Block* false_block = branch->false_block();
+        if (XorInst* inversion = is_not(single_use(cond))) {
+          cond = inversion->arg(0);
+          std::swap(true_block, false_block);
+        }
 
-          bool is_negated = false;
-          Block* true_block = branch->true_block();
-          Block* false_block = branch->false_block();
-          if (true_block->name() == block->name() + 1) {
-            std::swap(true_block, false_block);
-            is_negated = true;
-          }
-
+        if (Inst* pred_inst = single_use(cond)) {
           if (dynamic_cast<EqInst*>(pred_inst) ||
               dynamic_cast<LtSInst*>(pred_inst) ||
               dynamic_cast<LtUInst*>(pred_inst)) {
@@ -1787,23 +1932,11 @@ namespace metajit {
               build_cmp(pred_inst->arg(0), pred_inst->arg(1));
             }
             if (dynamic_cast<EqInst*>(pred_inst)) {
-              if (is_negated) {
-                _builder.jne(_blocks[true_block->name()]);
-              } else {
-                _builder.je(_blocks[true_block->name()]);
-              }
+              _builder.je(_blocks[true_block->name()]);
             } else if (dynamic_cast<LtSInst*>(pred_inst)) {
-              if (is_negated) {
-                _builder.jge(_blocks[true_block->name()]);
-              } else {
-                _builder.jl(_blocks[true_block->name()]);
-              }
+              _builder.jl(_blocks[true_block->name()]);
             } else if (dynamic_cast<LtUInst*>(pred_inst)) {
-              if (is_negated) {
-                _builder.jae(_blocks[true_block->name()]);
-              } else {
-                _builder.jb(_blocks[true_block->name()]);
-              }
+              _builder.jb(_blocks[true_block->name()]);
             } else {
               assert(false);
             }
@@ -1812,9 +1945,9 @@ namespace metajit {
           }
         }
 
-        build_test(branch->cond());
-        _builder.jne(_blocks[branch->true_block()->name()]);
-        _builder.jmp(_blocks[branch->false_block()->name()]);
+        build_test(cond);
+        _builder.jne(_blocks[true_block->name()]);
+        _builder.jmp(_blocks[false_block->name()]);
       } else if (dynmatch(JumpInst, jump, inst)) {
         lwir::Span<Reg> copies = _builder.alloc_regs(jump->block()->args().size());
         for (Arg* arg : jump->block()->args()) {
@@ -1833,7 +1966,7 @@ namespace metajit {
       } else {
         inst->write(std::cerr);
         std::cerr << std::endl;
-        throw std::runtime_error("Unsupported instruction");
+        throw_error(std::runtime_error, "Unsupported instruction");
       }
     }
 
@@ -1856,8 +1989,10 @@ namespace metajit {
               inst->is_terminator() ||
               !_vregs.at(inst).is_invalid()) {
             
-            X86Inst* next = _builder.block()->first();
-            _builder.move_before(_builder.block(), next);
+            _builder.move_before(_builder.block(), _builder.block()->first());
+            if (_vregs.at(inst).is_virtual()) {
+              _builder.move_before(_builder.block(), _builder.pseudo_def(_vregs.at(inst)));
+            }
             
             #ifdef METAJIT_DEBUG
             {
@@ -1873,16 +2008,18 @@ namespace metajit {
             #endif
 
             isel(inst, block);
-
-            Reg result = _vregs.at(inst);
-            if (result.is_virtual()) {
-              next->prev()->set_completed_vreg(result);
-            }
           }
         }
 
         // Add pseudo uses after loops
         if (x86block->loop()) {
+          for (size_t it = x86block->name() + 1; it <= x86block->loop()->name(); it++) {
+            X86Block* inner_end = _blocks[it]->loop();
+            if (inner_end && inner_end->name() > x86block->loop()->name()) {
+              x86block->set_loop(inner_end);
+            }
+          }
+
           // We added an extra block at the end, so this should always be the case
           assert(x86block->loop()->name() + 1 < _blocks.size());
           X86Block* after_end = _blocks[x86block->loop()->name() + 1];
@@ -1922,50 +2059,42 @@ namespace metajit {
 
       size_t _max_offset = 0;
       std::vector<ReturnedOffset> _returned_offsets;
-      bool _needs_call_alignment = false;
+      size_t _next_returned = 0;
+      size_t _alignment = 8;
 
-      size_t align_pad(size_t value, size_t align) const {
-        size_t delta = value % align;
-        return delta ? align - delta : 0;
+      static size_t align_up(size_t value, size_t alignment) {
+        return (value + alignment - 1) & -alignment;
       }
     public:
       StackOffsetAlloc() {}
 
-      size_t max_offset() const {
-        return _max_offset;
-      }
-
-      void require_call_alignment() {
-        _needs_call_alignment = true;
+      void require_alignment(size_t alignment) {
+        if (alignment == 0 || alignment > 16 || (alignment & (alignment - 1)) != 0) {
+          throw_error(std::runtime_error, "Unsupported x86 stack alignment: " << alignment);
+        }
+        _alignment = std::max(_alignment, alignment);
       }
 
       size_t frame_size() const {
-        size_t size = _max_offset + align_pad(_max_offset, 8);
-        if (_needs_call_alignment && (size % 16) != 8) {
-          size += 8;
-        }
-        return size;
+        return align_up(_max_offset + 8, _alignment) - 8;
       }
 
-      size_t alloc(size_t since = ~size_t(0)) {
-        for (size_t it = _returned_offsets.size(); it-- > 0; ) {
-          if (_returned_offsets[it].freed_at <= since) {
-            size_t offset = _returned_offsets[it].offset;
-            _returned_offsets.erase(_returned_offsets.begin() + it);
-            return offset;
-          }
+      size_t alloc(size_t since) {
+        if (_next_returned < _returned_offsets.size() &&
+            _returned_offsets[_next_returned].freed_at <= since) {
+          return _returned_offsets[_next_returned++].offset;
+        } else {
+          size_t offset = align_up(_max_offset, 8);
+          _max_offset = offset + 8;
+          return offset;
         }
-        size_t offset = _max_offset;
-        _max_offset += 8;
-        return offset;
       }
 
       size_t alloc_bytes(size_t size, size_t alignment = 8) {
         assert(size > 0);
-        assert(alignment > 0);
-        size_t padding = align_pad(_max_offset, alignment);
-        size_t offset = _max_offset + padding;
-        _max_offset += padding + size;
+        require_alignment(alignment);
+        size_t offset = align_up(_max_offset, alignment);
+        _max_offset = offset + size;
         return offset;
       }
 
@@ -2120,37 +2249,6 @@ namespace metajit {
 
     StackOffsetAlloc _stack_offset_alloc;
 
-    void spill_to_stack(Reg vreg, Reg preg) {
-      Definition& definition = _definitions[vreg.id()];
-      if (definition.is_stored) {
-        return;
-      }
-
-      X86InstBuilder builder = _builder;
-      size_t since = ~size_t(0);
-      if (definition.block) {
-        X86Inst* before = definition.block->first();
-        if (definition.prev) {
-          before = definition.prev->next();
-        }
-        builder.move_before(definition.block, before);
-        preg = definition.preg;
-        since = definition.name;
-        definition.is_stored = true;
-      }
-
-      VRegInfo& info = _vreg_info[vreg.id()];
-      if (info.stack_offset == ~size_t(0)) {
-        info.stack_offset = _stack_offset_alloc.alloc(since);
-      }
-      X86Inst::Mem mem(Reg::X86_RSP(), (int32_t) info.stack_offset);
-      if (info.reg_class == RegClass::X86_FLOAT()) {
-        builder.movsd_mem(mem, preg);
-      } else {
-        builder.mov64_mem(mem, preg);
-      }
-    }
-
     void spill(RegFileState& reg_file, Reg preg, bool allow_spill_to_reg = true) {
       Reg vreg = reg_file[preg];
       if (vreg.is_virtual()) {
@@ -2163,7 +2261,26 @@ namespace metajit {
           info.current_reg = free_reg;
           reg_file.set(free_reg, vreg);
         } else {
-          spill_to_stack(vreg, preg);
+          if (info.stack_offset == ~size_t(0)) {
+            size_t since = ~size_t(0);
+            if (info.def) {
+              since = info.def->name();
+            }
+            info.stack_offset = _stack_offset_alloc.alloc(since);
+          }
+          X86Inst::Mem mem(Reg::X86_RSP(), (int32_t) info.stack_offset);
+          X86Inst* store = info.def;
+          if (!store) {
+            store = _builder.pseudo_def(preg);
+          }
+          if (store->kind() == X86Inst::Kind::PseudoDef) {
+            store->set_reg(std::get<Reg>(store->rm())).set_rm(mem);
+            if (info.reg_class == RegClass::X86_FLOAT()) {
+              store->set_kind(X86Inst::Kind::MovSDMem);
+            } else {
+              store->set_kind(X86Inst::Kind::Mov64Mem);
+            }
+          }
           reg_file.free(preg);
           info.current_reg = Reg();
         }
@@ -2290,12 +2407,17 @@ namespace metajit {
             if (data->ret.is_virtual()) {
               _vreg_info[data->ret.id()].interval.incl(inst->name());
             }
+          } else if (inst->kind() == X86Inst::Kind::ReentryPoint) {
+            X86ReentryPointData* data = (X86ReentryPointData*) inst->data();
+            for (Reg arg : data->args) {
+              assert(arg.is_virtual());
+              _vreg_info[arg.id()].interval.incl(inst->name());
+            }
           }
         }
       }
 
       RegFileState reg_file;
-      _definitions.assign(_vreg_info.size(), Definition());
 
       Reg* initial_state = (Reg*) _allocator.alloc(sizeof(Reg) * reg_file.size(), alignof(Reg));
       std::fill(initial_state, initial_state + reg_file.size(), Reg());
@@ -2306,9 +2428,6 @@ namespace metajit {
         info.interval.incl(0);
         assert(info.fixed.is_physical() && "Entry arguments must be in fixed registers");
         initial_state[info.fixed.id()] = input;
-        if (!_blocks[0]->loop() && _vregs.at(arg) == input) {
-          _definitions[input.id()] = {_blocks[0], nullptr, info.fixed};
-        }
       }
       _blocks[0]->set_regalloc(initial_state);
 
@@ -2318,23 +2437,19 @@ namespace metajit {
           load_state(reg_file, block->regalloc());
         }
 
-        X86Inst* previous = nullptr;
         for (auto it = block->begin(); it != block->end(); ) {
           X86Inst* inst = *it;
           _builder.move_before(block, inst);
 
-          if (previous && previous->completed_vreg().is_virtual()) {
-            size_t id = previous->completed_vreg().id();
-            Reg preg = _vreg_info[id].current_reg;
-            if (preg.is_physical()) {
-              _definitions[id] = {block, inst->prev(), preg, previous->name()};
-            }
-          }
-          previous = inst;
-
-          if (inst->kind() == X86Inst::Kind::PseudoUse ||
-              inst->kind() == X86Inst::Kind::PseudoDef) {
+          if (inst->kind() == X86Inst::Kind::PseudoUse) {
             it = it.erase(); // Not needed after regalloc
+          } else if (inst->kind() == X86Inst::Kind::PseudoDef) {
+            VRegInfo& info = _vreg_info[std::get<Reg>(inst->rm()).id()];
+            if (info.current_reg.is_physical()) {
+              inst->set_rm(info.current_reg);
+              info.def = inst;
+            }
+            it++;
           } else if (is_foldable_mov(inst)) {
             Reg src = std::get<Reg>(inst->rm());
             Reg dst = inst->reg();
@@ -2353,6 +2468,17 @@ namespace metajit {
             src_info.current_reg = Reg();
 
             it = it.erase();
+            continue;
+          } else if (inst->kind() == X86Inst::Kind::ReentryPoint) {
+            X86ReentryPointData* data = (X86ReentryPointData*) inst->data();
+            spill_all(reg_file);
+            ReentryPointRecord& record = _reentry_points[data->index];
+            for (Reg arg : data->args) {
+              VRegInfo& info = _vreg_info[arg.id()];
+              assert(info.stack_offset != ~size_t(0));
+              record.arg_offsets.push_back(info.stack_offset);
+            }
+            it++;
             continue;
           } else if (inst->kind() == X86Inst::Kind::Call || inst->kind() == X86Inst::Kind::TailJump) {
             X86CallData* data = (X86CallData*) inst->data();
@@ -2401,8 +2527,7 @@ namespace metajit {
                   reg_file,
                   info.fixed,
                   reg,
-                  is_def_only(reg, inst),
-                  inst->kind() != X86Inst::Kind::PseudoDef
+                  is_def_only(reg, inst)
                 );
               } else if (info.current_reg.is_physical()) {
                 reg_file.touch(info.current_reg);
@@ -2543,226 +2668,6 @@ namespace metajit {
       #endif
     }
 
-    void graph_coloring_regalloc() {
-      // Not performance critical, since it is not used for JIT, so we can afford to be a bit naive here
-
-      std::vector<std::set<X86Block*>> incoming(_blocks.size());
-      std::map<Reg, std::set<Reg>> merge;
-
-      for (X86Block* block : _blocks) {
-        for (X86Inst* inst : *block) {
-          if (std::holds_alternative<X86Block*>(inst->imm())) {
-            X86Block* target = std::get<X86Block*>(inst->imm());
-            incoming[target->name()].insert(block);
-          }
-
-          if (is_reg_mov(inst)) {
-            Reg src = std::get<Reg>(inst->rm());
-            Reg dst = inst->reg();
-            if (src.is_virtual() && dst.is_virtual()) {
-              merge[src].insert(dst);
-              merge[dst].insert(src);
-            }
-          }
-        }
-      }
-
-      std::vector<std::set<Reg>> liveness_at_exit(_blocks.size());
-      std::vector<std::set<Reg>> conflicts(_vreg_info.size());
-
-      bool changed = true;
-      while (changed) {
-        changed = false;
-
-        for (X86Block* block : _blocks) {
-          std::set<Reg> live = liveness_at_exit.at(block->name());
-          for (X86Inst* inst : block->rev_range()) {
-            inst->visit_defs([&](Reg reg) {
-              live.erase(reg);
-            });
-            inst->visit_uses([&](Reg reg) {
-              live.insert(reg);
-            });
-
-            for (Reg reg : live) {
-              for (Reg other : live) {
-                if (reg != other && _vreg_info[reg.id()].reg_class == _vreg_info[other.id()].reg_class) {
-                  conflicts.at(reg.id()).insert(other);
-                }
-              }
-            }
-          }
-
-          for (X86Block* pred : incoming.at(block->name())) {
-            std::set<Reg>& pred_live = liveness_at_exit.at(pred->name());
-            for (Reg reg : live) {
-              if (pred_live.find(reg) == pred_live.end()) {
-                pred_live.insert(reg);
-                changed = true;
-              }
-            }
-          }
-        }
-      }
-
-      #ifdef METAJIT_REGALLOC_DOT
-      {
-        std::ofstream stream("regalloc.dot");
-        stream << "graph {" << std::endl;
-        for (size_t it = 0; it < _vreg_info.size(); it++) {
-          stream << "  v" << it << ";" << std::endl;
-        }
-        for (size_t it = 0; it < conflicts.size(); it++) {
-          for (Reg conflict : conflicts.at(it)) {
-            if (it < conflict.id()) {
-              stream << "  v" << it << " -- v" << conflict.id() << ";" << std::endl;
-            }
-          }
-        }
-        stream << "}" << std::endl;
-      }
-      #endif
-
-    
-      std::vector<Reg> order;
-      std::vector<bool> closed(_vreg_info.size(), false);
-      std::vector<std::variant<Reg, size_t>> assigned(_vreg_info.size(), Reg());
-
-      std::vector<size_t> degrees(_vreg_info.size(), 0);
-      std::set<std::pair<size_t, Reg>> queue;
-      for (size_t it = 0; it < _vreg_info.size(); it++) {
-        if (_vreg_info.at(it).fixed.is_physical()) {
-          assigned.at(it) = _vreg_info.at(it).fixed;
-          closed.at(it) = true;
-        } else {
-          degrees[it] = conflicts.at(it).size();
-          queue.insert({degrees[it], Reg::virt(it)});
-        }
-      }
-
-      while (!queue.empty()) {
-        auto it = queue.begin();
-        Reg reg = it->second;
-        assert(!closed.at(reg.id()));
-        assert(degrees.at(reg.id()) == it->first);
-        queue.erase(it);
-        
-        order.push_back(reg);
-        closed.at(reg.id()) = true;
-        for (Reg conflict : conflicts.at(reg.id())) {
-          if (!closed.at(conflict.id())) {
-            queue.erase({degrees[conflict.id()], conflict});
-            degrees[conflict.id()]--;
-            queue.insert({degrees[conflict.id()], conflict});
-          }
-        }
-      }
-
-      for (size_t it = order.size(); it-- > 0; ) {
-        Reg reg = order.at(it);
-        assert(reg.is_virtual());
-
-        uint32_t free_mask = _vreg_info[reg.id()].reg_class.mask();
-        free_mask &= ~(1u << Reg::X86_RSP().id());
-        free_mask &= ~(1u << Reg::X86_RBP().id());
-        for (Reg conflict : conflicts.at(reg.id())) {
-          if (std::holds_alternative<Reg>(assigned.at(conflict.id()))) {
-            Reg assigned_reg = std::get<Reg>(assigned.at(conflict.id()));
-            if (assigned_reg.is_physical()) {
-              free_mask &= ~(1u << assigned_reg.id());
-            }
-          }
-        }
-
-        if (free_mask == 0) {
-          // Spill
-          assigned.at(reg.id()) = _stack_offset_alloc.alloc();
-        } else {
-          bool merged = false;
-          if (merge.find(reg) != merge.end()) {
-            std::set<Reg> open = merge.at(reg);
-            std::set<Reg> closure_conflicts = conflicts.at(reg.id());
-            std::set<Reg> closed;
-
-            while (!open.empty()) {
-              Reg merge_reg = *open.begin();
-              open.erase(open.begin());
-              closed.insert(merge_reg);
-
-              if (closure_conflicts.find(merge_reg) != closure_conflicts.end()) {
-                continue; // Can't merge with this register
-              }
-
-              closure_conflicts.insert(conflicts.at(merge_reg.id()).begin(), conflicts.at(merge_reg.id()).end());
-
-              if (std::holds_alternative<Reg>(assigned.at(merge_reg.id())) &&
-                  std::get<Reg>(assigned.at(merge_reg.id())).is_physical()) {
-                Reg assigned_merge_reg = std::get<Reg>(assigned.at(merge_reg.id()));
-                if ((free_mask & (1u << assigned_merge_reg.id())) != 0) {
-                  assigned.at(reg.id()) = assigned_merge_reg;
-                  merged = true;
-                  break;
-                }
-              } 
-              
-              uint32_t merge_free_mask = free_mask;
-              for (Reg conflict : conflicts.at(merge_reg.id())) {
-                if (std::holds_alternative<Reg>(assigned.at(conflict.id()))) {
-                  Reg assigned_conflict = std::get<Reg>(assigned.at(conflict.id()));
-                  if (assigned_conflict.is_physical()) {
-                    merge_free_mask &= ~(1u << assigned_conflict.id());
-                  }
-                }
-              }
-
-              if (merge_free_mask == 0) {
-                continue; // No free registers for this merge candidate
-              }
-
-              free_mask = merge_free_mask;
-            }
-          }
-
-          if (!merged) {
-            assigned.at(reg.id()) = Reg::phys(__builtin_ctz(free_mask));
-          }
-        }
-      }
-
-      for (X86Block* block : _blocks) {
-        for (auto it = block->begin(); it != block->end(); ) {
-          X86Inst* inst = *it;
-
-          if (inst->kind() == X86Inst::Kind::PseudoUse ||
-              inst->kind() == X86Inst::Kind::PseudoDef) {
-            it = it.erase(); // Not needed after regalloc
-          } else {
-            inst->visit_regs([&](Reg& reg) {
-              if (reg.is_virtual()) {
-                std::variant<Reg, size_t> assign = assigned.at(reg.id());
-                if (std::holds_alternative<Reg>(assign)) {
-                  reg = std::get<Reg>(assign);
-                } else {
-                  assert(false); // TODO
-                }
-              }
-            });
-
-            if (is_reg_mov(inst)) {
-              Reg src = std::get<Reg>(inst->rm());
-              Reg dst = inst->reg();
-              if (src == dst) {
-                it = it.erase();
-                continue;
-              }
-            }
-
-            it++;
-          }
-        }
-      }
-    }
-
     static std::optional<X86Inst::Kind> invert_branch(X86Inst::Kind kind) {
       switch (kind) {
         case X86Inst::Kind::JE: return X86Inst::Kind::JNE;
@@ -2897,29 +2802,34 @@ namespace metajit {
 
       memory_deps();
       with_timer(isel, isel());
+      if (_blocks[0]->loop()) {
+        X86Block* prologue = _builder.build_block();
+        _builder.move_to_begin(prologue);
+        _builder.jmp(_blocks[0]);
+        _blocks.insert(_blocks.begin(), prologue);
+        for (size_t it = 0; it < _blocks.size(); it++) {
+          _blocks[it]->set_name(it);
+        }
+      } else {
+        _builder.move_to_begin(_blocks[0]);
+        for (Arg* arg : _section->entry()->args()) {
+          _builder.pseudo_def(vreg(arg));
+        }
+      }
       _builder.move_to_begin(_blocks[0]);
       for (Arg* arg : _section->entry()->args()) {
         Reg input = _input_vregs.at(arg->index());
         if (!(input == vreg(arg))) {
-          X86Inst* copy = nullptr;
           if (is_float(arg->type())) {
-            copy = _builder.movq(vreg(arg), input);
+            _builder.movq(vreg(arg), input);
           } else {
-            copy = _builder.movq_to_gp(vreg(arg), input);
-          }
-          if (!_blocks[0]->loop()) {
-            copy->set_completed_vreg(vreg(arg));
+            _builder.movq_to_gp(vreg(arg), input);
           }
         }
       }
       autoname_insts();
 
-      if (_mode == Mode::JIT) {
-        with_timer(regalloc, regalloc());
-      } else {
-        with_timer(regalloc, graph_coloring_regalloc());
-      }
-
+      with_timer(regalloc, regalloc());
       insert_stack_frame();
       with_timer(peephole, peephole());
 
@@ -2931,11 +2841,9 @@ namespace metajit {
   public:
     X86CodeGen(Section* section,
                const std::vector<Reg>& input_pregs,
-               Mode mode = Mode::JIT,
                const SymbolMap& symbols = SymbolMap()):
         Pass(section),
         _section(section),
-        _mode(mode),
         _symbols(symbols),
         _allocator(section->allocator()),
         _builder(section->allocator(), nullptr) {
@@ -2947,12 +2855,10 @@ namespace metajit {
     X86CodeGen(Section* section,
                Allocator& allocator,
                const std::vector<Reg>& input_pregs,
-               Mode mode = Mode::JIT,
                const SymbolMap& symbols = SymbolMap()):
         Pass(section),
         _section(section),
         _allocator(allocator),
-        _mode(mode),
         _symbols(symbols),
         _builder(allocator, nullptr) {
 
@@ -2975,6 +2881,9 @@ namespace metajit {
       for (X86Block* block : _blocks) {
         offsets[block->name()] = buffer.size();
         for (X86Inst* inst : *block) {
+          if (inst->kind() == X86Inst::Kind::ReentryPoint) {
+            _reentry_points[((X86ReentryPointData*) inst->data())->index].code_offset = buffer.size();
+          }
           emit(inst, buffer, labels);
         }
       }
@@ -3136,6 +3045,26 @@ namespace metajit {
         }
       };
 
+      auto cond_begin = [&]() {
+        Reg saved_reg = reg;
+        X86Inst::RM saved_rm = rm;
+        reg = Reg::phys(0);
+        rm = inst->vvvv();
+        rex();
+        byte(0xf6);
+        modrm();
+        byte(1);
+        reg = saved_reg;
+        rm = saved_rm;
+        byte(0x74);
+        byte(0);
+        return buffer.size();
+      };
+
+      auto cond_end = [&](size_t skip) {
+        buffer[skip - 1] = buffer.size() - skip;
+      };
+
       switch (inst->kind()) {
         #define x86_inst(name, lowercase, usedef, is_64_bit, opcode, ...) \
           case X86Inst::Kind::name: opcode; break;
@@ -3167,6 +3096,10 @@ namespace metajit {
       emit(bytes);
       return heap.alloc(bytes.data(), bytes.size());
     }
+
+    const std::vector<ReentryPointRecord>& reentry_points() const { return _reentry_points; }
+
+    size_t frame_size() const { return _stack_offset_alloc.frame_size(); }
 
     size_t inst_count() const {
       size_t count = 0;

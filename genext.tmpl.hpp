@@ -38,6 +38,12 @@ namespace metajit {
               }
             } else if (dynmatch(StoreInst, store, inst)) {
               groups.insert(store->aliasing());
+            } else if (dynmatch(CondLoadInst, load, inst)) {
+              if (!load->flags().has(LoadFlags::Pure)) {
+                groups.insert(load->aliasing());
+              }
+            } else if (dynmatch(CondStoreInst, store, inst)) {
+              groups.insert(store->aliasing());
             } else if (dynmatch(CallInst, call, inst); call && call->callee() == Intrinsic::write_closure) {
               groups.insert(call->aliasing());
             }
@@ -100,6 +106,11 @@ namespace metajit {
               access(store->aliasing(), prov_at(store->ptr()));
               disqualify(store->value());
             } else if (dynmatch(LoadInst, load, inst)) {
+              access(load->aliasing(), prov_at(load->ptr()));
+            } else if (dynmatch(CondStoreInst, store, inst)) {
+              access(store->aliasing(), prov_at(store->ptr()));
+              disqualify(store->value());
+            } else if (dynmatch(CondLoadInst, load, inst)) {
               access(load->aliasing(), prov_at(load->ptr()));
             } else if (dynmatch(AddPtrInst, add_ptr, inst)) {
               provenance[add_ptr] = prov_at(add_ptr->arg(0));
@@ -180,7 +191,7 @@ namespace metajit {
     static Value* align_to(Builder& builder, Value* value, size_t align) {
       Value* int_value = value;
       if (int_value->type() == Type::Ptr) {
-        int_value = builder.fold_ptr_to_int(value, Type::Int64);
+        int_value = builder.fold_bit_cast(value, Type::Int64);
       }
       Value* align_const = builder.build_const(int_value->type(), align);
       Value* current = builder.fold_mod_u(int_value, align_const);
@@ -249,16 +260,21 @@ namespace metajit {
       for (Block* block = _section->entry(); block; block = block->next()) {
         for (Inst* inst = *block->begin(); inst;) {
           Inst* next = inst->next();
-          if (dynmatch(LoadInst, load, inst)) {
-            if (_config.has(load->aliasing())) {
-              Block* join_block = _builder.build_block_after(block);
-              Inst* last = block->terminator();
-              block->remove(next, last);
-              _builder.move_to_end(block);
+          dynmatch(LoadInst, load, inst);
+          dynmatch(CondLoadInst, cond_load, inst);
+          if ((load && _config.has(load->aliasing())) ||
+              (cond_load && _config.has(cond_load->aliasing()))) {
+            Block* join_block = _builder.build_block_after(block);
+            Inst* last = block->terminator();
+            block->remove(next, last);
+            _builder.move_to_end(block);
+            if (cond_load) {
+              build_tape_store(tape_ptr, _builder.build_freeze(cond_load), join_block);
+            } else {
               build_tape_store(tape_ptr, load, join_block);
-              join_block->add(next, last);
-              block = join_block;
             }
+            join_block->add(next, last);
+            block = join_block;
           }
           inst = next;
         }
@@ -716,10 +732,14 @@ namespace metajit {
     Value* _reentry_fn = nullptr;
 
     GenExtSymbols _syms;
+    Const* _false_const = nullptr;
+    Const* _true_const = nullptr;
 
     Value* emit_arg(Value* value) {
       if (dynmatch(Const, constant, value)) {
         return _builder.build_const(constant->type(), constant->value());
+      } else if (dynmatch(Poison, poison, value)) {
+        return _builder.build_poison(poison->type());
       } else if (dynmatch(Intrinsic, intrinsic, value)) {
         return intrinsic;
       } else if (value->is_named()) {
@@ -799,6 +819,15 @@ namespace metajit {
           if (_config.record->has(store->aliasing())) {
             return nullptr;
           }
+        } else if (dynmatch(CondLoadInst, load, inst)) {
+          if (_config.record->has(load->aliasing())) {
+            Value* aligned_ptr = RecordTape::build_tape_advance(_builder, _tape_ptr, _config.record->min_align, load->type());
+            return _builder.build_load(aligned_ptr, load->type(), LoadFlags::None, AliasingGroup(0), 0);
+          }
+        } else if (dynmatch(CondStoreInst, store, inst)) {
+          if (_config.record->has(store->aliasing())) {
+            return nullptr;
+          }
         } else if (dynmatch(CallInst, call, inst);
                    call && call->callee() == Intrinsic::write_closure && _config.record->has(call->aliasing())) {
           return nullptr;
@@ -808,7 +837,8 @@ namespace metajit {
     }
 
     Value* is_const(Value* value, bool allow_overapproximation = false) {
-      if (dynamic_cast<Const*>(value) || dynamic_cast<Intrinsic*>(value)) {
+      if (dynamic_cast<Const*>(value) || dynamic_cast<Poison*>(value) ||
+          dynamic_cast<Intrinsic*>(value) || dynamic_cast<Symbol*>(value)) {
         return _builder.build_const(Type::Bool, 1);
       } else if (value->is_named()) {
         Value* is_const = _is_const.at((NamedValue*) value);
@@ -894,6 +924,8 @@ namespace metajit {
       } else {
         if (inst->has_side_effect() ||
             inst->is_terminator() ||
+            dynamic_cast<AllocaInst*>(inst) ||
+            dynamic_cast<CondLoadInst*>(inst) ||
             dynamic_cast<CommentInst*>(inst) ||
             dynamic_cast<MetadataInst*>(inst)) {
           return _builder.build_const(Type::Bool, 0);
@@ -963,6 +995,8 @@ namespace metajit {
         return _builder.build_const(
           Type::Ptr, (uint64_t)(void*) constant
         );
+      } else if (dynmatch(Poison, poison, value)) {
+        return _builder.build_const(Type::Ptr, (uint64_t)(void*) poison);
       } else if (dynmatch(Intrinsic, intrinsic, value)) {
         return _builder.build_const(Type::Ptr, (uint64_t)(void*) intrinsic);
       } else if (dynmatch(Symbol, symbol, value)) {
@@ -989,16 +1023,35 @@ namespace metajit {
       _is_const[load] = is_const_load;
     }
 
-    Value* emit_build_guard_begin(Value* value, Value*& needs_closure) {
-      Value* expected = emit_arg(value);
-      Value* expected_const = _builder.build_call(
+    Value* emit_build_const_fast(Value* value) {
+      if (value->type() == Type::Bool) {
+        return _builder.fold_select(
+          _builder.build_freeze(value),
+          _builder.build_const(Type::Ptr, (uint64_t)(void*) _true_const),
+          _builder.build_const(Type::Ptr, (uint64_t)(void*) _false_const)
+        );
+      }
+      Value* bits = nullptr;
+      if (value->type() == Type::Ptr || value->type() == Type::Float64) {
+        bits = _builder.build_bit_cast(value, Type::Int64);
+      } else if (value->type() == Type::Float32) {
+        bits = _builder.build_resize_u(_builder.build_bit_cast(value, Type::Int32), Type::Int64);
+      } else {
+        bits = _builder.build_resize_u(value, Type::Int64);
+      }
+      return _builder.build_call(
         _syms.build_const_fast, Type::Ptr,
         {
           _jitir_builder,
-          _builder.build_const(Type::Int32, (uint64_t)expected->type()),
-          _builder.build_resize_u(expected, Type::Int64)
+          _builder.build_const(Type::Int32, (uint64_t)value->type()),
+          bits
         }
       );
+    }
+
+    Value* emit_build_guard_begin(Value* value, Value*& needs_closure) {
+      Value* expected = emit_arg(value);
+      Value* expected_const = emit_build_const_fast(expected);
 
       Value* success_built = _builder.build_call(_syms.build_eq, Type::Ptr, {
         _jitir_builder,
@@ -1017,41 +1070,36 @@ namespace metajit {
         _builder.build_const(Type::Int64, _section->entry()->args().size())
       });
 
+      Value* arg_count = _builder.build_const(Type::Int64, 2 + closure.captures.size());
       Value* write = _builder.build_call(_syms.build_call, Type::Ptr, {
         _jitir_builder,
         emit_built_arg(Intrinsic::write_closure),
-        _builder.build_const(Type::Int64, 2 + closure.captures.size()),
+        arg_count,
         _builder.build_const(Type::Int32, (uint64_t) Type::Void),
         _builder.build_const(Type::Int32, (uint64_t) CallConv::Default),
         _builder.build_const(Type::Int32, (uint64_t) CallFlags::None),
         _builder.build_const(Type::Int32, 0)
       });
-      _builder.build_call(_syms.set_arg, Type::Void, {
-        write, _builder.build_const(Type::Int64, 1), closure_arg
-      });
+      Value* args = _builder.build_call(_syms.arg_data, Type::Ptr, {write, arg_count});
+      _builder.build_store(args, closure_arg, AliasingGroup(0), sizeof(Value*));
       Value* id = _builder.build_call(_syms.build_const_fast, Type::Ptr, {
         _jitir_builder,
         _builder.build_const(Type::Int32, (uint64_t) Type::Int32),
         _builder.build_const(Type::Int64, closure.id)
       });
-      _builder.build_call(_syms.set_arg, Type::Void, {
-        write, _builder.build_const(Type::Int64, 2), id
-      });
+      _builder.build_store(args, id, AliasingGroup(0), 2 * sizeof(Value*));
 
       size_t index = 3;
       for (const ReentryClosures::Capture& capture : closure.captures) {
-        _builder.build_call(_syms.set_arg, Type::Void, {
-          write,
-          _builder.build_const(Type::Int64, index++),
-          emit_built_arg(capture.value)
-        });
+        _builder.build_store(args, emit_built_arg(capture.value), AliasingGroup(0), index * sizeof(Value*));
+        index++;
       }
 
       if (_reentry_closures) {
         Value* reentry_fn_const = _builder.build_call(_syms.build_const_fast, Type::Ptr, {
           _jitir_builder,
           _builder.build_const(Type::Int32, (uint64_t) Type::Ptr),
-          _builder.build_ptr_to_int(_reentry_fn, Type::Int64)
+          _builder.build_bit_cast(_reentry_fn, Type::Int64)
         });
         Value* call = _builder.build_call(_syms.build_call, Type::Ptr, {
           _jitir_builder,
@@ -1125,7 +1173,7 @@ namespace metajit {
         Type::Ptr,
         [&]() -> Value* {
           if (dynmatch(PromoteInst, promote, inst)) {
-            if (is_int_or_bool(promote->type()) && !_binding_time_groups.is_static(promote->arg(0))) {
+            if (!_binding_time_groups.is_static(promote->arg(0))) {
               return emit_branch(
                 is_const(promote->arg(0)),
                 Type::Ptr,
@@ -1144,14 +1192,7 @@ namespace metajit {
             }
           } else if (dynmatch(AssumeConstInst, assume_const, inst)) {
             if (is_int_or_bool(assume_const->type())) {
-              return _builder.build_call(
-                _syms.build_const_fast, Type::Ptr,
-                {
-                  _jitir_builder,
-                  _builder.build_const(Type::Int32, (uint64_t)inst->type()),
-                  _builder.build_resize_u(emit_arg(inst), Type::Int64)
-                }
-              );
+              return emit_build_const_fast(emit_arg(inst));
             } else {
               return emit_built_arg(assume_const->arg(0));
             }
@@ -1165,14 +1206,7 @@ namespace metajit {
           if (is_int_or_bool(inst->type())) {
             auto trace_const = [&]() -> Value* {
               if (_trace_capabilities.can_trace_const(inst)) {
-                return _builder.build_call(
-                  _syms.build_const_fast, Type::Ptr,
-                  {
-                    _jitir_builder,
-                    _builder.build_const(Type::Int32, (uint64_t)inst->type()),
-                    _builder.build_resize_u(emit_arg(inst), Type::Int64)
-                  }
-                );
+                return emit_build_const_fast(emit_arg(inst));
               }
 
               return _builder.build_const(Type::Ptr, 0);
@@ -1245,7 +1279,8 @@ namespace metajit {
             emit_deps.push_back(emit_groups.at(arg));
           }
         }
-        bool ordered_emit = inst->has_side_effect() || dynamic_cast<LoadInst*>(inst) ||
+        bool ordered_emit = inst->has_side_effect() || inst->could_trap() ||
+                            dynamic_cast<LoadInst*>(inst) || dynamic_cast<CondLoadInst*>(inst) ||
                             is_lifetime_marker(inst);
         if (ordered_emit) {
           emit_deps.push_back(last_emit_group);
@@ -1364,10 +1399,6 @@ namespace metajit {
       _builder.move_to_end(_blocks.at(block));
       queue.run();
 
-      if (block->name() == 0) {
-        queue.save_dot("action_queue.dot");
-      }
-
       Inst* inst = block->terminator();
       assert(inst);
       if (dynmatch(BranchInst, branch, inst)) {
@@ -1411,6 +1442,8 @@ namespace metajit {
       _values.init(section);
 
       _syms = GenExtSymbols(_genext_section->context());
+      _false_const = _section->context().build_const(Type::Bool, 0);
+      _true_const = _section->context().build_const(Type::Bool, 1);
 
       std::vector<Type> entry_arg_types;
       for (Arg* arg : section->entry()->args()) {

@@ -67,6 +67,60 @@ void check_trace_simplify(const std::string& input,
   }
 }
 
+void test_fold_cond_memory_on_chain_facts() {
+  check_trace_simplify(R"(section {
+b0(%0: Ptr, %1: Bool):
+  Branch %1, true_block=b1, false_block=b2
+b1:
+  CondStore %0, 7:Int32, %1, flags={}, aliasing=0, offset=8
+  %3 = CondLoad %0, %1, type=Int32, flags={}, aliasing=0, offset=16
+  %4 = Xor %1, 1:Bool
+  CondStore %0, %3, %4, flags={}, aliasing=0, offset=32
+  Exit
+b2:
+  Exit
+}
+)", {0, 1}, R"(section {
+b0(%0: Ptr, %1: Bool):
+  Branch %1, true_block=b1, false_block=b2
+b1:
+  Store %0, 7:Int32, flags={}, aliasing=0, offset=8
+  %4 = Load %0, type=Int32, flags={}, aliasing=0, offset=16
+  %5 = CondLoad %0, 1:Bool, type=Int32, flags={}, aliasing=0, offset=16
+  %6 = Xor 1:Bool, 1:Bool
+  Exit
+b2:
+  Exit
+}
+)", false);
+}
+
+void test_fold_disabled_cond_load_to_poison() {
+  check_trace_simplify(R"(section {
+b0(%0: Ptr, %1: Bool):
+  Branch %1, true_block=b1, false_block=b2
+b1:
+  %3 = Xor %1, 1:Bool
+  %4 = CondLoad %0, %3, type=Int32, flags={}, aliasing=0, offset=8
+  Store %0, %4, flags={}, aliasing=0, offset=0
+  Exit
+b2:
+  Exit
+}
+)", {0, 1}, R"(section {
+b0(%0: Ptr, %1: Bool):
+  Branch %1, true_block=b1, false_block=b2
+b1:
+  %3 = Xor 1:Bool, 1:Bool
+  %4 = CondLoad %0, 0:Bool, type=Int32, flags={}, aliasing=0, offset=8
+  Store %0, poison:Int32, flags={}, aliasing=0, offset=0
+  Exit
+b2:
+  Exit
+}
+)", false);
+}
+
 void test_forward_refresh_after_guard() {
   Context context;
   Allocator allocator;
@@ -682,6 +736,8 @@ int main(int argc, char** argv) {
   unittest::Suite suite(argc, argv);
   metajit::LLVMCodeGen::initilize_llvm_jit();
 
+  suite.test("fold cond memory on chain facts").run(test_fold_cond_memory_on_chain_facts);
+  suite.test("fold disabled cond load to poison").run(test_fold_disabled_cond_load_to_poison);
   suite.test("generated rewrite guard facts").run(test_generated_rewrite_guard_facts);
   suite.test("known bits rule guard facts").run(test_known_bits_rule_guard_facts);
   suite.test("single use rules across blocks").run(test_single_use_rules_across_blocks);
@@ -788,8 +844,8 @@ b0(%0: Ptr):
   %4 = ShrU 1:Int64, 64:Int64
   %5 = ShrU 1:Int64, 64:Int64
   %6 = ShrS 1:Int64, 64:Int64
-  %7 = Freeze %1
-  %8 = Freeze %2
+  %7 = Freeze 9223372036854775808:Int64
+  %8 = Freeze 0:Int64
   %9 = Freeze %3
   %10 = Freeze %4
   %11 = Freeze %5
@@ -1023,7 +1079,8 @@ b2:
 b0(%0: Ptr):
   %1 = Load %0, type=Int8, flags={}, aliasing=0, offset=0
   %2 = Add %1, 1:Int8
-  %3 = Eq %2, 4:Int8
+  %3 = Eq %1, 3:Int8
+  %4 = Eq %2, 4:Int8
   Branch %3, true_block=b1, false_block=b2
 b1:
   Store %0, 3:Int8, flags={}, aliasing=0, offset=1
@@ -1461,7 +1518,8 @@ b0(%0: Ptr):
   %1 = Load %0, type=Int8, flags={}, aliasing=0, offset=0
   %2 = Add %1, 255:Int8
   %3 = Sub %1, 1:Int8
-  %4 = Eq %2, 255:Int8
+  %4 = Eq %1, 0:Int8
+  %5 = Eq %2, 255:Int8
   Branch %4, true_block=b1, false_block=b2
 b1:
   Store %0, 0:Int8, flags={}, aliasing=0, offset=1
