@@ -643,6 +643,9 @@ namespace metajit {
       Reg fixed;
       Interval interval;
       Reg current_reg;
+      X86Block* def_block = nullptr;
+      X86Inst* def = nullptr;
+      bool is_stored = false;
       size_t stack_offset = ~size_t(0);
     };
   public:
@@ -1969,6 +1972,25 @@ namespace metajit {
       }
     }
 
+    static Reg def_reg(X86Inst* inst) {
+      Reg result;
+      inst->visit_defs([&](Reg reg) {
+        result = reg;
+      });
+      return result;
+    }
+
+    void set_def(Reg vreg, X86Inst* def) {
+      while (def && def->kind() == X86Inst::Kind::PseudoUse) {
+        def = def->prev();
+      }
+      if (def && def_reg(def) == vreg) {
+        VRegInfo& info = _vreg_info[vreg.id()];
+        info.def_block = _builder.block();
+        info.def = def;
+      }
+    }
+
     void isel() {
       for (Block* block : _section->rev_range()) {
         X86Block* x86block = _blocks[block->name()];
@@ -1988,7 +2010,8 @@ namespace metajit {
               inst->is_terminator() ||
               !_vregs.at(inst).is_invalid()) {
             
-            _builder.move_before(_builder.block(), _builder.block()->first());
+            X86Inst* next = _builder.block()->first();
+            _builder.move_before(_builder.block(), next);
             
             #ifdef METAJIT_DEBUG
             {
@@ -2004,6 +2027,10 @@ namespace metajit {
             #endif
 
             isel(inst, block);
+
+            if (_vregs.at(inst).is_virtual()) {
+              set_def(_vregs.at(inst), next->prev());
+            }
           }
         }
 
@@ -2048,8 +2075,13 @@ namespace metajit {
 
     class StackOffsetAlloc {
     private:
+      struct ReturnedOffset {
+        size_t offset = 0;
+        size_t freed_at = 0;
+      };
+
       size_t _max_offset = 0;
-      std::vector<size_t> _returned_offsets;
+      std::queue<ReturnedOffset> _returned_offsets;
       size_t _alignment = 8;
 
       static size_t align_up(size_t value, size_t alignment) {
@@ -2069,14 +2101,14 @@ namespace metajit {
         return align_up(_max_offset + 8, _alignment) - 8;
       }
 
-      size_t alloc() {
-        if (_returned_offsets.empty()) {
+      size_t alloc(size_t since) {
+        if (_returned_offsets.empty() || _returned_offsets.front().freed_at > since) {
           size_t offset = align_up(_max_offset, 8);
           _max_offset = offset + 8;
           return offset;
         } else {
-          size_t offset = _returned_offsets.back();
-          _returned_offsets.pop_back();
+          size_t offset = _returned_offsets.front().offset;
+          _returned_offsets.pop();
           return offset;
         }
       }
@@ -2089,8 +2121,8 @@ namespace metajit {
         return offset;
       }
 
-      void free(size_t offset) {
-        _returned_offsets.push_back(offset);
+      void free(size_t offset, size_t name) {
+        _returned_offsets.push({offset, name});
       }
     };
 
@@ -2252,14 +2284,25 @@ namespace metajit {
           info.current_reg = free_reg;
           reg_file.set(free_reg, vreg);
         } else {
-          if (info.stack_offset == ~size_t(0)) {
-            info.stack_offset = _stack_offset_alloc.alloc();
-          }
-          X86Inst::Mem mem(Reg::X86_RSP(), (int32_t) info.stack_offset);
-          if (info.reg_class == RegClass::X86_FLOAT()) {
-            _builder.movsd_mem(mem, preg);
-          } else {
-            _builder.mov64_mem(mem, preg);
+          if (!info.is_stored) {
+            X86InstBuilder builder = _builder;
+            Reg src = preg;
+            size_t since = ~size_t(0);
+            if (info.def && def_reg(info.def).is_physical()) {
+              builder.move_before(info.def_block, info.def->next());
+              src = def_reg(info.def);
+              since = info.def->name();
+              info.is_stored = true;
+            }
+            if (info.stack_offset == ~size_t(0)) {
+              info.stack_offset = _stack_offset_alloc.alloc(since);
+            }
+            X86Inst::Mem mem(Reg::X86_RSP(), (int32_t) info.stack_offset);
+            if (info.reg_class == RegClass::X86_FLOAT()) {
+              builder.movsd_mem(mem, src);
+            } else {
+              builder.mov64_mem(mem, src);
+            }
           }
           reg_file.free(preg);
           info.current_reg = Reg();
@@ -2421,8 +2464,7 @@ namespace metajit {
           X86Inst* inst = *it;
           _builder.move_before(block, inst);
 
-          if (inst->kind() == X86Inst::Kind::PseudoUse ||
-              inst->kind() == X86Inst::Kind::PseudoDef) {
+          if (inst->kind() == X86Inst::Kind::PseudoUse) {
             it = it.erase(); // Not needed after regalloc
           } else if (is_foldable_mov(inst)) {
             Reg src = std::get<Reg>(inst->rm());
@@ -2441,7 +2483,13 @@ namespace metajit {
             reg_file.touch(src_info.current_reg);
             src_info.current_reg = Reg();
 
-            it = it.erase();
+            if (dst_info.def == inst) {
+              inst->set_kind(X86Inst::Kind::PseudoDef);
+              inst->set_reg(Reg()).set_rm(dst_info.current_reg);
+              it++;
+            } else {
+              it = it.erase();
+            }
             continue;
           } else if (inst->kind() == X86Inst::Kind::ReentryPoint) {
             X86ReentryPointData* data = (X86ReentryPointData*) inst->data();
@@ -2547,7 +2595,7 @@ namespace metajit {
               reg_file.free(info->current_reg);
               info->current_reg = Reg();
               if (info->stack_offset != ~size_t(0)) {
-                _stack_offset_alloc.free(info->stack_offset);
+                _stack_offset_alloc.free(info->stack_offset, inst->name());
               }
             }
           });
@@ -2784,6 +2832,11 @@ namespace metajit {
         _blocks.insert(_blocks.begin(), prologue);
         for (size_t it = 0; it < _blocks.size(); it++) {
           _blocks[it]->set_name(it);
+        }
+      } else {
+        _builder.move_to_begin(_blocks[0]);
+        for (Arg* arg : _section->entry()->args()) {
+          set_def(vreg(arg), _builder.pseudo_def(vreg(arg)));
         }
       }
       _builder.move_to_begin(_blocks[0]);
