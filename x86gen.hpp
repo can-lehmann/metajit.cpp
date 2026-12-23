@@ -1939,35 +1939,17 @@ namespace metajit {
           if (dynamic_cast<EqInst*>(pred_inst) ||
               dynamic_cast<LtSInst*>(pred_inst) ||
               dynamic_cast<LtUInst*>(pred_inst)) {
-            bool is_negated = false;
-            if (true_block->name() == block->name() + 1) {
-              std::swap(true_block, false_block);
-              is_negated = true;
-            }
-
             if (dynamic_cast<EqInst*>(pred_inst)) {
               build_cmp_eq(pred_inst->arg(0), pred_inst->arg(1));
             } else {
               build_cmp(pred_inst->arg(0), pred_inst->arg(1));
             }
             if (dynamic_cast<EqInst*>(pred_inst)) {
-              if (is_negated) {
-                _builder.jne(_blocks[true_block->name()]);
-              } else {
-                _builder.je(_blocks[true_block->name()]);
-              }
+              _builder.je(_blocks[true_block->name()]);
             } else if (dynamic_cast<LtSInst*>(pred_inst)) {
-              if (is_negated) {
-                _builder.jge(_blocks[true_block->name()]);
-              } else {
-                _builder.jl(_blocks[true_block->name()]);
-              }
+              _builder.jl(_blocks[true_block->name()]);
             } else if (dynamic_cast<LtUInst*>(pred_inst)) {
-              if (is_negated) {
-                _builder.jae(_blocks[true_block->name()]);
-              } else {
-                _builder.jb(_blocks[true_block->name()]);
-              }
+              _builder.jb(_blocks[true_block->name()]);
             } else {
               assert(false);
             }
