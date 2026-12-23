@@ -459,13 +459,13 @@ void test_cond_load_store(DiffTestSuite& suite) {
 }
 
 void test_intrinsics(DiffTestSuite& suite) {
-  suite.diff_test("intrinsic_memset").aot(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("intrinsic_memset").run([](Builder& builder, TestData& data) {
     Value* ptr = builder.build_alloca(8, 8);
     builder.build_call(Intrinsic::memset, Type::Void, {ptr, data.input(Type::Int8), builder.build_const(Type::Int64, 8)});
     data.output(builder.build_load(ptr, Type::Int64, LoadFlags::None, AliasingGroup(0), 0));
   });
 
-  suite.diff_test("intrinsic_memcpy").aot(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("intrinsic_memcpy").run([](Builder& builder, TestData& data) {
     Value* source = builder.build_alloca(8, 8);
     Value* dest = builder.build_alloca(8, 8);
     builder.build_store(source, data.input(Type::Int64), AliasingGroup(0), 0);
@@ -475,13 +475,13 @@ void test_intrinsics(DiffTestSuite& suite) {
 }
 
 void test_call(DiffTestSuite& suite) {
-  suite.diff_test("call_must_tail").aot(false).interpreter(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("call_must_tail").interpreter(false).run([](Builder& builder, TestData& data) {
     data.alloc_output(Type::Int64);
     Value* callee = builder.build_const(Type::Ptr, (uint64_t)(void*) test_call_must_tail_target);
     builder.build_call(callee, Type::Void, {builder.entry_arg(0)}, CallConv::PreserveNone, CallFlags::MustTail);
   });
 
-  suite.diff_test("call_memory_update").aot(false).interpreter(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("call_memory_update").interpreter(false).run([](Builder& builder, TestData& data) {
     Value* old = data.input(RandomRange(Type::Int32, 0, 0));
     Value* ptr = builder.entry_arg(0);
     Value* callee = builder.build_const(Type::Ptr, (uint64_t)(void*) test_call_default_void_store);
@@ -490,7 +490,7 @@ void test_call(DiffTestSuite& suite) {
     data.output(builder.build_load(ptr, Type::Int32, LoadFlags::None, AliasingGroup(0), 0));
   });
 
-  suite.diff_test("call_preserve_none").aot(false).interpreter(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("call_preserve_none").interpreter(false).run([](Builder& builder, TestData& data) {
     Value* a = data.input(Type::Int64);
     Value* b = data.input(Type::Int64);
     Value* c = data.input(Type::Int64);
@@ -506,13 +506,13 @@ void test_call(DiffTestSuite& suite) {
     data.output(result);
   });
 
-  suite.diff_test("call_preserve_none_0").aot(false).interpreter(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("call_preserve_none_0").interpreter(false).run([](Builder& builder, TestData& data) {
     Value* callee = builder.build_const(Type::Ptr, (uint64_t)(void*) test_call_preserve_none_target_0);
     Value* result = builder.build_call(callee, Type::Int64, std::vector<Value*>(), CallConv::PreserveNone);
     data.output(result);
   });
 
-  suite.diff_test("call_preserve_none_1_smoke").aot(false).interpreter(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("call_preserve_none_1_smoke").interpreter(false).run([](Builder& builder, TestData& data) {
     Value* a = data.input(Type::Int64);
 
     Value* callee = builder.build_const(Type::Ptr, (uint64_t)(void*) test_call_preserve_none_target_1);
@@ -524,7 +524,7 @@ void test_call(DiffTestSuite& suite) {
     );
   });
 
-  suite.diff_test("call_preserve_none_4_smoke").aot(false).interpreter(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("call_preserve_none_4_smoke").interpreter(false).run([](Builder& builder, TestData& data) {
     Value* a = data.input(Type::Int64);
     Value* b = data.input(Type::Int64);
     Value* c = data.input(Type::Int64);
@@ -539,7 +539,7 @@ void test_call(DiffTestSuite& suite) {
     );
   });
 
-  suite.diff_test("call_default").aot(false).interpreter(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("call_default").interpreter(false).run([](Builder& builder, TestData& data) {
     Value* a = data.input(Type::Int64);
     Value* b = data.input(Type::Int64);
     Value* c = data.input(Type::Int64);
@@ -555,20 +555,20 @@ void test_call(DiffTestSuite& suite) {
     data.output(result);
   });
 
-  suite.diff_test("call_default_0").aot(false).interpreter(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("call_default_0").interpreter(false).run([](Builder& builder, TestData& data) {
     Value* callee = builder.build_const(Type::Ptr, (uint64_t)(void*) test_call_default_target_0);
     Value* result = builder.build_call(callee, Type::Int64, std::vector<Value*>(), CallConv::Default);
     data.output(result);
   });
 
-  suite.diff_test("call_default_1").aot(false).interpreter(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("call_default_1").interpreter(false).run([](Builder& builder, TestData& data) {
     Value* a = data.input(Type::Int64);
     Value* callee = builder.build_const(Type::Ptr, (uint64_t)(void*) test_call_default_target_1);
     Value* result = builder.build_call(callee, Type::Int64, std::vector<Value*>({a}), CallConv::Default);
     data.output(result);
   });
 
-  suite.diff_test("call_default_2").aot(false).interpreter(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("call_default_2").interpreter(false).run([](Builder& builder, TestData& data) {
     Value* a = data.input(Type::Int64);
     Value* b = data.input(Type::Int64);
     Value* callee = builder.build_const(Type::Ptr, (uint64_t)(void*) test_call_default_target_2);
@@ -576,7 +576,7 @@ void test_call(DiffTestSuite& suite) {
     data.output(result);
   });
 
-  suite.diff_test("call_default_4").aot(false).interpreter(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("call_default_4").interpreter(false).run([](Builder& builder, TestData& data) {
     Value* a = data.input(Type::Int64);
     Value* b = data.input(Type::Int64);
     Value* c = data.input(Type::Int64);
@@ -586,7 +586,7 @@ void test_call(DiffTestSuite& suite) {
     data.output(result);
   });
 
-  suite.diff_test("call_default_mixed_types").aot(false).interpreter(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("call_default_mixed_types").interpreter(false).run([](Builder& builder, TestData& data) {
     Value* b = data.input(Type::Bool);
     Value* i8 = data.input(Type::Int8);
     Value* i16 = data.input(Type::Int16);
@@ -603,7 +603,7 @@ void test_call(DiffTestSuite& suite) {
     data.output(result);
   });
 
-  suite.diff_test("call_default_stack_args").aot(false).interpreter(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("call_default_stack_args").interpreter(false).run([](Builder& builder, TestData& data) {
     std::vector<Value*> args;
     for (Type type : {Type::Int64, Type::Int32, Type::Int64, Type::Int16, Type::Int64, Type::Int8, Type::Int32, Type::Int64, Type::Int8}) {
       args.push_back(data.input(type));
@@ -612,7 +612,7 @@ void test_call(DiffTestSuite& suite) {
     data.output(builder.build_call(callee, Type::Int64, args, CallConv::Default));
   });
 
-  suite.diff_test("call_default_stack_args_spill").aot(false).interpreter(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("call_default_stack_args_spill").interpreter(false).run([](Builder& builder, TestData& data) {
     std::vector<Value*> live;
     for (size_t it = 0; it < 24; it++) {
       live.push_back(builder.build_mul(data.input(Type::Int64), builder.build_const(Type::Int64, 2 * it + 3)));
@@ -633,7 +633,7 @@ void test_call(DiffTestSuite& suite) {
     data.output(builder.build_load(alloca, Type::Int64, LoadFlags::None, AliasingGroup(0), 0));
   });
 
-  suite.diff_test("call_default_float_stack_args").aot(false).interpreter(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("call_default_float_stack_args").interpreter(false).run([](Builder& builder, TestData& data) {
     std::vector<Value*> args;
     for (size_t it = 0; it < 9; it++) {
       args.push_back(data.input(Type::Float64));
@@ -644,7 +644,7 @@ void test_call(DiffTestSuite& suite) {
     data.output(builder.build_call(callee, Type::Int64, args, CallConv::Default));
   });
 
-  suite.diff_test("call_preserve_none_stack_args").aot(false).interpreter(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("call_preserve_none_stack_args").interpreter(false).run([](Builder& builder, TestData& data) {
     std::vector<Value*> args;
     for (size_t it = 0; it < 14; it++) {
       args.push_back(data.input(Type::Int64));
@@ -653,7 +653,7 @@ void test_call(DiffTestSuite& suite) {
     data.output(builder.build_call(callee, Type::Int64, args, CallConv::PreserveNone));
   });
 
-  suite.diff_test("call_default_extends_small_args").aot(false).interpreter(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("call_default_extends_small_args").interpreter(false).run([](Builder& builder, TestData& data) {
     Value* a = data.input(Type::Int64);
     Value* b = data.input(Type::Int64);
     Value* value = builder.build_mul(a, b);
@@ -673,7 +673,7 @@ void test_call(DiffTestSuite& suite) {
     ));
   });
 
-  suite.diff_test("call_default_ptr_ret").aot(false).interpreter(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("call_default_ptr_ret").interpreter(false).run([](Builder& builder, TestData& data) {
     Value* ptr = builder.build_const(Type::Ptr, (uint64_t)(void*) &test_call_ptr_anchor);
     Value* callee = builder.build_const(Type::Ptr, (uint64_t)(void*) test_call_default_ptr_id);
     Value* result = builder.build_call(
@@ -687,7 +687,7 @@ void test_call(DiffTestSuite& suite) {
 
   // Two consecutive calls where the second call takes args from the results/inputs
   // of the first — exercises the parallel-move problem in call argument setup.
-  suite.diff_test("call_default_two_calls_two_args").aot(false).interpreter(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("call_default_two_calls_two_args").interpreter(false).run([](Builder& builder, TestData& data) {
     Value* a = data.input(Type::Int64);
     Value* b = data.input(Type::Int64);
     Value* callee2 = builder.build_const(Type::Ptr, (uint64_t)(void*) test_call_default_target_2);
@@ -699,7 +699,7 @@ void test_call(DiffTestSuite& suite) {
 
   // Section with two entry-like ptr args (simulate genext scenario):
   // call a function passing both ptr args as arguments.
-  suite.diff_test("call_default_two_ptr_entry_args").aot(false).interpreter(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("call_default_two_ptr_entry_args").interpreter(false).run([](Builder& builder, TestData& data) {
     Value* a = data.input(Type::Int64);
     Value* b = data.input(Type::Int64);
     Value* c = data.input(Type::Int64);
@@ -710,7 +710,7 @@ void test_call(DiffTestSuite& suite) {
     data.output(r2);
   });
 
-  suite.diff_test("call_default_void_ret").aot(false).interpreter(false).run([](Builder& builder, TestData& data) {
+  suite.diff_test("call_default_void_ret").interpreter(false).run([](Builder& builder, TestData& data) {
     Value* out_ptr = builder.build_const(Type::Ptr, (uint64_t)(void*) &test_call_default_void_slot);
     Value* a = data.input(Type::Int32);
     Value* b = data.input(Type::Int32);
@@ -749,7 +749,7 @@ void test_call_fp(DiffTestSuite& suite, Type type) {
       name << "_preserve_none";
     }
 
-    suite.diff_test(name.str()).aot(false).interpreter(false).run([=](Builder& builder, TestData& data) {
+    suite.diff_test(name.str()).interpreter(false).run([=](Builder& builder, TestData& data) {
       Value* i = data.input(RandomRange(Type::Int64, 0, 100));
       Value* a = data.input(Type::Float32);
       Value* b = data.input(Type::Float64);
@@ -774,7 +774,7 @@ void test_call_fp(DiffTestSuite& suite, Type type) {
 
 void test_binop_f(DiffTestSuite& suite) {
   for (Type type : {Type::Float32, Type::Float64}) {
-    suite.diff_test(std::string("float_spills_") + to_string(type)).aot(false).run([type](Builder& builder, TestData& data) {
+    suite.diff_test(std::string("float_spills_") + to_string(type)).run([type](Builder& builder, TestData& data) {
       std::vector<Value*> values;
       for (size_t index = 0; index < 17; index++) {
         values.push_back(data.input(type));

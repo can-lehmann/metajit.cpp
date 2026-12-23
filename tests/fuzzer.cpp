@@ -416,8 +416,7 @@ namespace metajit {
                 2048,
                 /*optimize_section_for_interpreter=*/ !_calls,
                 /*verify_x86=*/ true,
-                /*verify_interpreter=*/ !_calls,
-                /*verify_aot=*/ false
+                /*verify_interpreter=*/ !_calls
               );
             }
           } catch (unittest::AssertionError& err) {
