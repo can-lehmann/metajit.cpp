@@ -643,7 +643,9 @@ namespace metajit {
       Reg fixed;
       Interval interval;
       Reg current_reg;
+      X86Block* def_block = nullptr;
       X86Inst* def = nullptr;
+      bool is_stored = false;
       size_t stack_offset = ~size_t(0);
     };
   public:
@@ -1970,6 +1972,25 @@ namespace metajit {
       }
     }
 
+    static Reg def_reg(X86Inst* inst) {
+      Reg result;
+      inst->visit_defs([&](Reg reg) {
+        result = reg;
+      });
+      return result;
+    }
+
+    void set_def(Reg vreg, X86Inst* def) {
+      while (def && def->kind() == X86Inst::Kind::PseudoUse) {
+        def = def->prev();
+      }
+      if (def && def_reg(def) == vreg) {
+        VRegInfo& info = _vreg_info[vreg.id()];
+        info.def_block = _builder.block();
+        info.def = def;
+      }
+    }
+
     void isel() {
       for (Block* block : _section->rev_range()) {
         X86Block* x86block = _blocks[block->name()];
@@ -1989,10 +2010,8 @@ namespace metajit {
               inst->is_terminator() ||
               !_vregs.at(inst).is_invalid()) {
             
-            _builder.move_before(_builder.block(), _builder.block()->first());
-            if (_vregs.at(inst).is_virtual()) {
-              _builder.move_before(_builder.block(), _builder.pseudo_def(_vregs.at(inst)));
-            }
+            X86Inst* next = _builder.block()->first();
+            _builder.move_before(_builder.block(), next);
             
             #ifdef METAJIT_DEBUG
             {
@@ -2008,6 +2027,10 @@ namespace metajit {
             #endif
 
             isel(inst, block);
+
+            if (_vregs.at(inst).is_virtual()) {
+              set_def(_vregs.at(inst), next->prev());
+            }
           }
         }
 
@@ -2058,8 +2081,7 @@ namespace metajit {
       };
 
       size_t _max_offset = 0;
-      std::vector<ReturnedOffset> _returned_offsets;
-      size_t _next_returned = 0;
+      std::queue<ReturnedOffset> _returned_offsets;
       size_t _alignment = 8;
 
       static size_t align_up(size_t value, size_t alignment) {
@@ -2080,9 +2102,10 @@ namespace metajit {
       }
 
       size_t alloc(size_t since) {
-        if (_next_returned < _returned_offsets.size() &&
-            _returned_offsets[_next_returned].freed_at <= since) {
-          return _returned_offsets[_next_returned++].offset;
+        if (!_returned_offsets.empty() && _returned_offsets.front().freed_at <= since) {
+          size_t offset = _returned_offsets.front().offset;
+          _returned_offsets.pop();
+          return offset;
         } else {
           size_t offset = align_up(_max_offset, 8);
           _max_offset = offset + 8;
@@ -2099,7 +2122,7 @@ namespace metajit {
       }
 
       void free(size_t offset, size_t name) {
-        _returned_offsets.push_back({offset, name});
+        _returned_offsets.push({offset, name});
       }
     };
 
@@ -2261,24 +2284,24 @@ namespace metajit {
           info.current_reg = free_reg;
           reg_file.set(free_reg, vreg);
         } else {
-          if (info.stack_offset == ~size_t(0)) {
+          if (!info.is_stored) {
+            X86InstBuilder builder = _builder;
+            Reg src = preg;
             size_t since = ~size_t(0);
-            if (info.def) {
+            if (info.def && def_reg(info.def).is_physical()) {
+              builder.move_before(info.def_block, info.def->next());
+              src = def_reg(info.def);
               since = info.def->name();
+              info.is_stored = true;
             }
-            info.stack_offset = _stack_offset_alloc.alloc(since);
-          }
-          X86Inst::Mem mem(Reg::X86_RSP(), (int32_t) info.stack_offset);
-          X86Inst* store = info.def;
-          if (!store) {
-            store = _builder.pseudo_def(preg);
-          }
-          if (store->kind() == X86Inst::Kind::PseudoDef) {
-            store->set_reg(std::get<Reg>(store->rm())).set_rm(mem);
+            if (info.stack_offset == ~size_t(0)) {
+              info.stack_offset = _stack_offset_alloc.alloc(since);
+            }
+            X86Inst::Mem mem(Reg::X86_RSP(), (int32_t) info.stack_offset);
             if (info.reg_class == RegClass::X86_FLOAT()) {
-              store->set_kind(X86Inst::Kind::MovSDMem);
+              builder.movsd_mem(mem, src);
             } else {
-              store->set_kind(X86Inst::Kind::Mov64Mem);
+              builder.mov64_mem(mem, src);
             }
           }
           reg_file.free(preg);
@@ -2445,10 +2468,8 @@ namespace metajit {
             it = it.erase(); // Not needed after regalloc
           } else if (inst->kind() == X86Inst::Kind::PseudoDef) {
             VRegInfo& info = _vreg_info[std::get<Reg>(inst->rm()).id()];
-            if (info.current_reg.is_physical()) {
-              inst->set_rm(info.current_reg);
-              info.def = inst;
-            }
+            assert(info.current_reg.is_physical());
+            inst->set_rm(info.current_reg);
             it++;
           } else if (is_foldable_mov(inst)) {
             Reg src = std::get<Reg>(inst->rm());
@@ -2467,7 +2488,13 @@ namespace metajit {
             reg_file.touch(src_info.current_reg);
             src_info.current_reg = Reg();
 
-            it = it.erase();
+            if (dst_info.def == inst) {
+              inst->set_kind(X86Inst::Kind::PseudoDef);
+              inst->set_reg(Reg()).set_rm(dst_info.current_reg);
+              it++;
+            } else {
+              it = it.erase();
+            }
             continue;
           } else if (inst->kind() == X86Inst::Kind::ReentryPoint) {
             X86ReentryPointData* data = (X86ReentryPointData*) inst->data();
@@ -2813,7 +2840,7 @@ namespace metajit {
       } else {
         _builder.move_to_begin(_blocks[0]);
         for (Arg* arg : _section->entry()->args()) {
-          _builder.pseudo_def(vreg(arg));
+          set_def(vreg(arg), _builder.pseudo_def(vreg(arg)));
         }
       }
       _builder.move_to_begin(_blocks[0]);

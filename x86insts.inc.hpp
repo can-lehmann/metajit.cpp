@@ -176,15 +176,15 @@ imm_binop_x86_inst(Ror16Imm, ror16_imm, imm_usedef, true, { reg = Reg::phys(1); 
 imm_binop_x86_inst(Ror32Imm, ror32_imm, imm_usedef, true, { reg = Reg::phys(1); rex_opt(); if (imm.value() == 1) { byte(0xd1); modrm(); } else { byte(0xc1); modrm(); imm_n(1); } })
 imm_binop_x86_inst(Ror64Imm, ror64_imm, imm_usedef, true, { reg = Reg::phys(1); rex_w(); if (imm.value() == 1) { byte(0xd1); modrm(); } else { byte(0xc1); modrm(); imm_n(1); } })
 
-unop_x86_inst(Shr8, shr8, binop_usedef, true, { reg = Reg::phys(5); rex(); byte(0xd2); modrm(); })
-unop_x86_inst(Shr16, shr16, binop_usedef, true, { reg = Reg::phys(5); byte(0x66); rex_opt(); byte(0xd3); modrm(); })
-unop_x86_inst(Shr32, shr32, binop_usedef, true, { reg = Reg::phys(5); rex_opt(); byte(0xd3); modrm(); })
-unop_x86_inst(Shr64, shr64, binop_usedef, true, { reg = Reg::phys(5); rex_w(); byte(0xd3); modrm(); })
+unop_x86_inst(Shr8, shr8, imm_usedef, true, { reg = Reg::phys(5); rex(); byte(0xd2); modrm(); })
+unop_x86_inst(Shr16, shr16, imm_usedef, true, { reg = Reg::phys(5); byte(0x66); rex_opt(); byte(0xd3); modrm(); })
+unop_x86_inst(Shr32, shr32, imm_usedef, true, { reg = Reg::phys(5); rex_opt(); byte(0xd3); modrm(); })
+unop_x86_inst(Shr64, shr64, imm_usedef, true, { reg = Reg::phys(5); rex_w(); byte(0xd3); modrm(); })
 
-unop_x86_inst(Sar8, sar8, binop_usedef, true, { reg = Reg::phys(7); rex(); byte(0xd2); modrm(); })
-unop_x86_inst(Sar16, sar16, binop_usedef, true, { reg = Reg::phys(7); byte(0x66); rex_opt(); byte(0xd3); modrm(); })
-unop_x86_inst(Sar32, sar32, binop_usedef, true, { reg = Reg::phys(7); rex_opt(); byte(0xd3); modrm(); })
-unop_x86_inst(Sar64, sar64, binop_usedef, true, { reg = Reg::phys(7); rex_w(); byte(0xd3); modrm(); })
+unop_x86_inst(Sar8, sar8, imm_usedef, true, { reg = Reg::phys(7); rex(); byte(0xd2); modrm(); })
+unop_x86_inst(Sar16, sar16, imm_usedef, true, { reg = Reg::phys(7); byte(0x66); rex_opt(); byte(0xd3); modrm(); })
+unop_x86_inst(Sar32, sar32, imm_usedef, true, { reg = Reg::phys(7); rex_opt(); byte(0xd3); modrm(); })
+unop_x86_inst(Sar64, sar64, imm_usedef, true, { reg = Reg::phys(7); rex_w(); byte(0xd3); modrm(); })
 
 imm_binop_x86_inst(Shl32Imm, shl32_imm, imm_usedef, false, { reg = Reg::phys(4); rex_opt(); if (imm.value() == 1) { byte(0xd1); modrm(); } else { byte(0xc1); modrm(); imm_n(1); } })
 imm_binop_x86_inst(Shl64Imm, shl64_imm, imm_usedef, true, { reg = Reg::phys(4); rex_w(); if (imm.value() == 1) { byte(0xd1); modrm(); } else { byte(0xc1); modrm(); imm_n(1); } })
