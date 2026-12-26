@@ -800,6 +800,8 @@ class GenExtPlugin:
                         value_index += 1
                     case Type(name="Block*"):
                         func += f"    build_args.push_back(builder.build_const(Type::Ptr, (uint64_t)(void*)blocks.at(i->{arg.name}())));\n"
+                    case Type(name="const char*"):
+                        func += f"    build_args.push_back(builder.build_const(Type::Ptr, reinterpret_cast<uintptr_t>(i->{arg.name}())));\n"
                     case Type(name="uint64_t"):
                         func += f"    build_args.push_back(builder.build_const(Type::Int64, i->{arg.name}()));\n"
                     case Type():
