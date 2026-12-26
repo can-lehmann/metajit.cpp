@@ -104,7 +104,7 @@ namespace metajit {
     }
 
     Value* lower_intrinsic(llvm::StringRef name, std::vector<llvm::Value*> args, Type return_type) {
-      if (name.starts_with("__metajit_freeze")) {
+      if (name.starts_with("__metajit_promote")) {
         assert(args.size() == 1);
         return _builder.build_promote(lower_operand(args[0]));
       } else if (name.starts_with("__metajit_assume_const")) {
