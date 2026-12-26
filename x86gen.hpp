@@ -1593,6 +1593,14 @@ namespace metajit {
           _builder.xor32(vreg(inst), vreg(b));
         }
       } else if (dynmatch(ShlInst, shl, inst)) {
+        if (__builtin_cpu_supports("bmi2") && !dynamic_cast<Const*>(shl->arg(1))) {
+          if (type_size(inst->type()) <= 4) {
+            _builder.shlx32(vreg(inst), vreg(shl->arg(1)), vreg(shl->arg(0)));
+          } else {
+            _builder.shlx64(vreg(inst), vreg(shl->arg(1)), vreg(shl->arg(0)));
+          }
+          return;
+        }
         _builder.mov64(vreg(inst), vreg(shl->arg(0)));
 
         if (dynmatch(Const, constant_b, shl->arg(1))) {
@@ -1638,6 +1646,15 @@ namespace metajit {
         }
         _builder.pseudo_use(rcx);
       } else if (dynmatch(ShrUInst, shr_u, inst)) {
+        if (__builtin_cpu_supports("bmi2") && !dynamic_cast<Const*>(shr_u->arg(1))) {
+          if (inst->type() == Type::Int32) {
+            _builder.shrx32(vreg(inst), vreg(shr_u->arg(1)), vreg(shr_u->arg(0)));
+            return;
+          } else if (inst->type() == Type::Int64) {
+            _builder.shrx64(vreg(inst), vreg(shr_u->arg(1)), vreg(shr_u->arg(0)));
+            return;
+          }
+        }
         _builder.mov64(vreg(inst), vreg(shr_u->arg(0)));
 
         if (dynmatch(Const, constant_b, shr_u->arg(1))) {
