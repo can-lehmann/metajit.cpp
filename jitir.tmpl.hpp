@@ -6542,6 +6542,81 @@ namespace metajit {
     }
   };
 
+  class JumpThreading: public Pass<JumpThreading> {
+  private:
+    Incoming _incoming;
+    DominatorTree _dom;
+
+    std::optional<bool> known_outcome(Block* from, Block* to, Value* cond) {
+      bool is_queried_edge = true;
+      while (from) {
+        dynmatch(BranchInst, branch, from->terminator());
+        if (branch && branch->cond() == cond && branch->true_block() != branch->false_block()) {
+          const std::vector<Block*>& preds = _incoming.at(to);
+          if (is_queried_edge || std::all_of(preds.begin(), preds.end(), [&](Block* pred) {
+            return pred == from || _dom.dominates(to, pred);
+          })) {
+            return to == branch->true_block();
+          }
+        }
+        to = from;
+        from = _dom.idom(to);
+        is_queried_edge = false;
+      }
+      return {};
+    }
+
+    Block* thread(Block* from, Block* to) {
+      Block* target = to;
+      while (true) {
+        dynmatch(BranchInst, branch, *target->begin());
+        const std::vector<Block*>& preds = _incoming.at(target);
+        if (!branch || !target->args().empty() ||
+            std::any_of(preds.begin(), preds.end(), [&](Block* pred) {
+              return pred->name() >= target->name();
+            })) {
+          return target;
+        }
+        std::optional<bool> outcome = known_outcome(from, to, branch->cond());
+        if (!outcome) {
+          return target;
+        }
+        if (*outcome) {
+          target = branch->true_block();
+        } else {
+          target = branch->false_block();
+        }
+      }
+    }
+
+  public:
+    JumpThreading(Section* section):
+        Pass(section), _incoming(section), _dom(section) {
+      BlockOrdering ordering = section->ordering();
+      assert(ordering >= BlockOrdering::Dominator);
+
+      bool changed = false;
+      for (Block* block : section->rev_range()) {
+        if (dynmatch(BranchInst, branch, block->terminator())) {
+          Block* true_block = thread(block, branch->true_block());
+          Block* false_block = thread(block, branch->false_block());
+          changed |= true_block != branch->true_block() || false_block != branch->false_block();
+          branch->set_true_block(true_block);
+          branch->set_false_block(false_block);
+        } else if (dynmatch(JumpInst, jump, block->terminator())) {
+          Block* target = thread(block, jump->block());
+          changed |= target != jump->block();
+          jump->set_block(target);
+        }
+      }
+
+      if (changed) {
+        section->set_ordering(BlockOrdering::None);
+        section->order_blocks(ordering);
+      }
+    }
+  };
+
   class PostDominatorTree: public DominatorTreeBase<PostDominatorTree> {
   public:
     enum class Mode { Default, Exit };
