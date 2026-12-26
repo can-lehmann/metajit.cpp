@@ -138,6 +138,10 @@ ternop_x86_inst(Bextr32, bextr32, { use(vvvv); use(rm); def(reg); }, false, { ve
 ternop_x86_inst(Bextr64, bextr64, { use(vvvv); use(rm); def(reg); }, true, { vex(true, 0); byte(0xf7); modrm(); })
 ternop_x86_inst(Sarx32, sarx32, { use(vvvv); use(rm); def(reg); }, false, { vex(false, 2); byte(0xf7); modrm(); })
 ternop_x86_inst(Sarx64, sarx64, { use(vvvv); use(rm); def(reg); }, true, { vex(true, 2); byte(0xf7); modrm(); })
+ternop_x86_inst(Shlx32, shlx32, { use(vvvv); use(rm); def(reg); }, false, { vex(false, 1); byte(0xf7); modrm(); })
+ternop_x86_inst(Shlx64, shlx64, { use(vvvv); use(rm); def(reg); }, true, { vex(true, 1); byte(0xf7); modrm(); })
+ternop_x86_inst(Shrx32, shrx32, { use(vvvv); use(rm); def(reg); }, false, { vex(false, 3); byte(0xf7); modrm(); })
+ternop_x86_inst(Shrx64, shrx64, { use(vvvv); use(rm); def(reg); }, true, { vex(true, 3); byte(0xf7); modrm(); })
 
 binop_x86_inst(And32, and32, binop_usedef, false, { rex_opt(); byte(0x23); modrm(); })
 binop_x86_inst(Or32, or32, binop_usedef, false, { rex_opt(); byte(0x0b); modrm(); })
