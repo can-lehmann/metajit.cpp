@@ -82,15 +82,7 @@ namespace metajit {
     bool is_physical() const { return _kind == Kind::Physical; }
 
     bool operator==(const Reg& other) const {
-      if (_kind == other._kind) {
-        switch (_kind) {
-          case Kind::Invalid: return true;
-          case Kind::Virtual:
-          case Kind::Physical:
-            return _id == other._id;
-        }
-      }
-      return false;
+      return _kind == other._kind && _id == other._id;
     }
 
     bool operator!=(const Reg& other) const {
@@ -603,9 +595,12 @@ namespace metajit {
       }
     }
 
-    static RegClass reg_class(Reg preg) {
-      assert(preg.is_physical());
-      if (preg.id() < Reg::X86_XMM(0).id()) {
+    RegClass reg_class(Reg reg) const {
+      if (reg.is_virtual()) {
+        return _vreg_info[reg.id()].reg_class;
+      }
+      assert(reg.is_physical());
+      if (reg.id() < Reg::X86_XMM(0).id()) {
         return RegClass::X86_INT();
       } else {
         return RegClass::X86_FLOAT();
@@ -897,28 +892,17 @@ namespace metajit {
       }
     }
 
-    void move(Reg dst, Reg src) {
-      RegClass dst_class;
-      if (dst.is_virtual()) {
-        dst_class = _vreg_info[dst.id()].reg_class;
-      } else {
-        dst_class = reg_class(dst);
-      }
-      RegClass src_class;
-      if (src.is_virtual()) {
-        src_class = _vreg_info[src.id()].reg_class;
-      } else {
-        src_class = reg_class(src);
-      }
-      assert(dst_class == src_class);
-      if (dst_class == RegClass::X86_FLOAT()) {
+    void move(Reg dst, X86Inst::RM src) {
+      assert(!std::holds_alternative<Reg>(src) || reg_class(std::get<Reg>(src)) == reg_class(dst));
+      if (reg_class(dst) == RegClass::X86_FLOAT()) {
         _builder.movsd(dst, src);
       } else {
         _builder.mov64(dst, src);
       }
     }
 
-    void parallel_move(lwir::Span<Reg> dsts, lwir::Span<Reg> srcs) {
+    template <class SaveFn>
+    void parallel_move(lwir::Span<Reg> dsts, lwir::Span<Reg> srcs, const SaveFn& save) {
       struct Move {
         size_t next = 0;
         size_t uses = 0;
@@ -926,30 +910,35 @@ namespace metajit {
       size_t count = dsts.size();
       Move* moves = (Move*) _allocator.alloc(sizeof(Move) * (count + 1), alignof(Move));
       std::fill(moves, moves + count + 1, Move());
+
+      uint64_t dst_filter = 0;
+      for (Reg dst : dsts) {
+        dst_filter |= uint64_t(1) << (dst.id() % 64);
+      }
       for (size_t it = 0; it < count; it++) {
         if (srcs[it] != dsts[it]) {
-          size_t& next = moves[it].next;
-          while (next < count && dsts[next].id() != srcs[it].id()) {
-            next++;
+          moves[it].next = count;
+          if ((dst_filter >> (srcs[it].id() % 64)) & 1) {
+            moves[it].next = std::find(dsts.begin(), dsts.end(), srcs[it]) - dsts.begin();
           }
-          moves[next].uses++;
+          moves[moves[it].next].uses++;
         }
       }
 
       for (bool break_cycles : {false, true}) {
         for (size_t start = 0; start < count; start++) {
-          Reg saved;
+          X86Inst::RM saved;
           if (break_cycles && srcs[start] != dsts[start]) {
-            saved = vreg(_vreg_info[dsts[start].id()].reg_class);
-            move(saved, dsts[start]);
+            saved = save(dsts[start]);
           }
           size_t it = start;
           while (it < count && srcs[it] != dsts[it] && (break_cycles || moves[it].uses == 0)) {
             size_t next = moves[it].next;
             if (next == start) {
-              srcs[it] = saved;
+              move(dsts[it], saved);
+            } else {
+              move(dsts[it], srcs[it]);
             }
-            move(dsts[it], srcs[it]);
             srcs[it] = dsts[it];
             moves[next].uses--;
             it = next;
@@ -2078,11 +2067,23 @@ namespace metajit {
       } else if (dynmatch(JumpInst, jump, inst)) {
         lwir::Span<Reg> dsts = _builder.alloc_regs(jump->block()->args().size());
         lwir::Span<Reg> srcs = _builder.alloc_regs(dsts.size());
+        size_t count = 0;
         for (Arg* arg : jump->block()->args()) {
-          dsts[arg->index()] = vreg(arg);
-          srcs[arg->index()] = vreg(jump->arg(arg->index()));
+          if (!dynamic_cast<Const*>(jump->arg(arg->index()))) {
+            dsts[count] = vreg(arg);
+            srcs[count++] = vreg(jump->arg(arg->index()));
+          }
         }
-        parallel_move(dsts, srcs);
+        parallel_move({dsts.data(), count}, {srcs.data(), count}, [&](Reg reg) {
+          Reg saved = vreg(reg_class(reg));
+          move(saved, reg);
+          return saved;
+        });
+        for (Arg* arg : jump->block()->args()) {
+          if (dynamic_cast<Const*>(jump->arg(arg->index()))) {
+            move(vreg(arg), vreg(jump->arg(arg->index())));
+          }
+        }
         _builder.jmp(_blocks[jump->block()->name()]);
       } else if (dynmatch(ExitInst, exit, inst)) {
         CallInst* call = dynamic_cast<CallInst*>(exit->prev());
@@ -2403,12 +2404,7 @@ namespace metajit {
         reg_file.free(info.current_reg);
       } else {
         assert(info.stack_offset != ~size_t(0));
-        X86Inst::Mem mem(Reg::X86_RSP(), (int32_t) info.stack_offset);
-        if (info.reg_class == RegClass::X86_FLOAT()) {
-          _builder.movsd(preg, mem);
-        } else {
-          _builder.mov64(preg, mem);
-        }
+        move(preg, X86Inst::Mem(Reg::X86_RSP(), (int32_t) info.stack_offset));
       }
       info.current_reg = preg;
       reg_file.set(preg, vreg);
@@ -2445,8 +2441,7 @@ namespace metajit {
         Reg src = std::get<Reg>(inst->rm());
         Reg dst = inst->reg();
         assert(src.is_virtual() && dst.is_virtual());
-        if (_vreg_info[src.id()].current_reg.is_physical() &&
-            _vreg_info[src.id()].interval.max == inst->name() &&
+        if (_vreg_info[src.id()].interval.max == inst->name() &&
             _vreg_info[dst.id()].fixed.is_invalid()) {
           return true;
         }
@@ -2470,37 +2465,49 @@ namespace metajit {
       }
     }
 
-    void match_state(RegFileState& reg_file, const Reg* state) {
-      uint32_t pending = 0;
-      uint32_t needed = 0;
+    void match_state(RegFileState& reg_file, Reg* state) {
+      Reg dsts[32];
+      Reg srcs[32];
+      size_t count = 0;
+      uint32_t src_mask = 0;
+      uint32_t dst_mask = 0;
+      uint32_t reload_mask = 0;
       for (size_t it = 0; it < reg_file.size(); it++) {
         if (state[it].is_virtual()) {
-          Reg current = _vreg_info[state[it].id()].current_reg;
-          if (current.is_physical()) {
-            needed |= 1u << current.id();
-          }
-          if (current != Reg::phys(it)) {
-            pending |= 1u << it;
+          Reg src = _vreg_info[state[it].id()].current_reg;
+          if (src.is_physical()) {
+            src_mask |= 1u << src.id();
+            dst_mask |= 1u << it;
+            srcs[count] = src;
+            dsts[count++] = Reg::phys(it);
+          } else {
+            reload_mask |= 1u << it;
           }
         }
       }
 
       for (size_t it = 0; it < reg_file.size(); it++) {
-        if ((needed & (1u << it)) == 0) {
+        if ((src_mask & (1u << it)) == 0 && !reg_file.is_free(Reg::phys(it))) {
           spill(reg_file, Reg::phys(it), false);
         }
       }
 
-      while (pending != 0) {
-        Reg preg = reg_file.get_free_reg(RegClass(pending));
-        if (preg.is_invalid()) {
-          preg = Reg::phys(__builtin_ctz(pending));
-          spill(reg_file, preg);
+      parallel_move({dsts, count}, {srcs, count}, [&](Reg preg) -> X86Inst::RM {
+        Reg saved = reg_file.get_free_reg(RegClass(reg_class(preg).mask() & ~dst_mask));
+        if (saved.is_physical()) {
+          move(saved, preg);
+          return saved;
         }
+        VRegInfo& info = _vreg_info[reg_file[preg].id()];
+        spill(reg_file, preg, false);
+        return X86Inst::Mem(Reg::X86_RSP(), (int32_t) info.stack_offset);
+      });
+
+      for (; reload_mask != 0; reload_mask &= reload_mask - 1) {
+        Reg preg = Reg::phys(__builtin_ctz(reload_mask));
         unspill(reg_file, state[preg.id()], preg);
-        reg_file.touch(preg);
-        pending &= ~(1u << preg.id());
       }
+      load_state(reg_file, state);
     }
 
     void spill_all(RegFileState& reg_file) {
@@ -2530,18 +2537,23 @@ namespace metajit {
     }
 
     void regalloc() {
+      std::vector<Reg> preferred(_vreg_info.size());
       for (X86Block* block : _blocks) {
         for (X86Inst* inst : *block) {
           inst->visit_regs([&](Reg reg) {
             assert(reg.is_virtual());
             _vreg_info[reg.id()].interval.incl(inst->name());
           });
+          if (is_reg_mov(inst)) {
+            preferred[std::get<Reg>(inst->rm()).id()] = inst->reg();
+          }
 
           if (inst->kind() == X86Inst::Kind::Call || inst->kind() == X86Inst::Kind::TailJump) {
             X86CallData* data = (X86CallData*) inst->data();
-            for (Reg arg : data->args) {
-              assert(arg.is_virtual());
-              _vreg_info[arg.id()].interval.incl(inst->name());
+            for (size_t it = 0; it < data->args.size(); it++) {
+              assert(data->args[it].is_virtual());
+              _vreg_info[data->args[it].id()].interval.incl(inst->name());
+              preferred[data->args[it].id()] = data->arg_pregs[it];
             }
             if (data->ret.is_virtual()) {
               _vreg_info[data->ret.id()].interval.incl(inst->name());
@@ -2557,6 +2569,21 @@ namespace metajit {
       }
 
       RegFileState reg_file;
+
+      auto pick_reg = [&](Reg vreg) {
+        RegClass reg_class = _vreg_info[vreg.id()].reg_class;
+        Reg preg = preferred[vreg.id()];
+        for (size_t steps = 0; steps < 4 && preg.is_virtual(); steps++) {
+          preg = preferred[preg.id()];
+        }
+        if (!preg.is_physical() || !reg_file.is_free(preg)) {
+          preg = reg_file.get_free_reg(reg_class);
+        }
+        if (preg.is_invalid()) {
+          preg = reg_file.get_lru(reg_class);
+        }
+        return preg;
+      };
 
       Reg* initial_state = (Reg*) _allocator.alloc(sizeof(Reg) * reg_file.size(), alignof(Reg));
       std::fill(initial_state, initial_state + reg_file.size(), Reg());
@@ -2597,6 +2624,10 @@ namespace metajit {
 
             if (dst_info.current_reg.is_physical()) {
               reg_file.free(dst_info.current_reg);
+              dst_info.current_reg = Reg();
+            }
+            if (src_info.current_reg.is_invalid()) {
+              spill_and_unspill(reg_file, pick_reg(dst), src, /*is_def=*/ false);
             }
             dst_info.current_reg = src_info.current_reg;
             reg_file.set(src_info.current_reg, dst);
@@ -2676,11 +2707,7 @@ namespace metajit {
             inst->visit_regs([&](Reg reg) {
               VRegInfo& info = _vreg_info[reg.id()];
               if (info.current_reg.is_invalid() && !info.fixed.is_physical()) {
-                Reg preg = reg_file.get_free_reg(info.reg_class);
-                if (!preg.is_physical()) {
-                  preg = reg_file.get_lru(info.reg_class);
-                }
-                spill_and_unspill(reg_file, preg, reg, is_def_only(reg, inst));
+                spill_and_unspill(reg_file, pick_reg(reg), reg, is_def_only(reg, inst));
               }
             });
 
@@ -2773,6 +2800,7 @@ namespace metajit {
                 Reg reg = reg_file[Reg::phys(it)];
                 if (reg.is_virtual() && _vreg_info[reg.id()].interval.max >= target->first()->name()) {
                   state[it] = reg;
+                  preferred[reg.id()] = Reg::phys(it);
                 } else {
                   state[it] = Reg();
                 }
