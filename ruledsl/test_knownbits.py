@@ -85,6 +85,10 @@ class KnownBitsTests(unittest.TestCase):
             "masked_shift_resize_x_field": (10, False, True),
             "resize_shift_or_known_zero": (10, True, True),
             "mask_shift_or_known_zero": (4, True, True),
+            "or_eq_range_start": (4, False, True),
+            "or_eq_range_start_nested": (4, False, True),
+            "or_eq_range_extend": (4, False, False),
+            "or_eq_range_extend_nested": (4, False, False),
         }
         self.assertEqual({rule.rule.name for rule in rules}, expected.keys())
         for rule in rules:
