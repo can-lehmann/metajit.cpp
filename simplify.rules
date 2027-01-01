@@ -79,6 +79,28 @@ or_collect_constants: Or(Or(Or(x, C1), y) @single_use, C2)
     C = C1 | C2
     => Or(Or(x, y), C)
 
+or_eq_range_start: Or(Or(Eq(x: T, C1) @single_use, Eq(x, C2) @single_use) @single_use, Eq(x, C3) @single_use)
+    where width(T) > 1
+    check C1 != 0 and C2 == C1 + 1 and C3 == C2 + 1
+    C = -C1
+    => LtU(Add(x, C), 3)
+
+or_eq_range_start_nested: Or(Or(Or(y, Eq(x: T, C1) @single_use) @single_use, Eq(x, C2) @single_use) @single_use, Eq(x, C3) @single_use)
+    where width(T) > 1
+    check C1 != 0 and C2 == C1 + 1 and C3 == C2 + 1
+    C = -C1
+    => Or(y, LtU(Add(x, C), 3))
+
+or_eq_range_extend: Or(LtU(Add(x, C1), C2), Eq(x, C3))
+    check C3 + C1 == C2 and C2 != -1
+    C = C2 + 1
+    => LtU(Add(x, C1), C)
+
+or_eq_range_extend_nested: Or(Or(y, LtU(Add(x, C1), C2)), Eq(x, C3))
+    check C3 + C1 == C2 and C2 != -1
+    C = C2 + 1
+    => Or(y, LtU(Add(x, C1), C))
+
 
 # Add
 
