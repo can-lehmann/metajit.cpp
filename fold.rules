@@ -493,6 +493,10 @@ or_one_hot_extend_same_width: Or(And(ShrU(Shl(1: T, x), 1), Cmask), Shl(ResizeU(
     Cnew = Cmask | (1 << Cshift)
     => And(ShrU(Shl(1: T, x), 1), Cnew)
 
+or_nested_masked_values: Or(Or(x, And(y, C1)), And(y, C2))
+    C = C1 | C2
+    => Or(x, And(y, C))
+
 or_and_common_operand: Or(And(x, y), And(x, z))
     => And(x, Or(y, z))
 
