@@ -1164,35 +1164,6 @@ namespace metajit {
       }
     }
 
-    bool build_bool_select(SelectInst* select) {
-      Inst* pred = single_use(select->cond());
-      if (select->type() != Type::Bool ||
-          dynamic_cast<EqInst*>(pred) ||
-          dynamic_cast<LtSInst*>(pred) ||
-          dynamic_cast<LtUInst*>(pred) ||
-          dynamic_cast<ResizeUInst*>(pred) ||
-          dynamic_cast<ResizeXInst*>(pred)) {
-        return false;
-      }
-
-      dynmatch(Const, true_const, select->arg(1));
-      dynmatch(Const, false_const, select->arg(2));
-      if (false_const && false_const->value() == 0) {
-        _builder.mov64(vreg(select), vreg(select->cond()));
-        _builder.and32(vreg(select), vreg(select->arg(1)));
-        return true;
-      } else if (true_const && true_const->value() == 1) {
-        _builder.mov64(vreg(select), vreg(select->arg(2)));
-        _builder.or32(vreg(select), vreg(select->cond()));
-      } else if (true_const && __builtin_cpu_supports("bmi")) {
-        _builder.andn32(vreg(select), vreg(select->cond()), vreg(select->arg(2)));
-      } else {
-        return false;
-      }
-      _builder.and32_imm(vreg(select), uint64_t(1));
-      return true;
-    }
-
     std::pair<Value*, Value*> commutative_args(Inst* inst) {
       Value* a = inst->arg(0);
       Value* b = inst->arg(1);
@@ -1289,6 +1260,9 @@ namespace metajit {
           _builder.movq_to_gp(vreg(inst), vreg(bit_cast->arg(0)));
         }
       } else if (dynmatch(SelectInst, select, inst)) {
+        bool is_bool = select->type() == Type::Bool;
+        dynmatch(Const, true_const, select->arg(1));
+        dynmatch(Const, false_const, select->arg(2));
         if (is_float(select->type())) {
           Reg res = vreg();
           Reg then = vreg();
@@ -1296,7 +1270,17 @@ namespace metajit {
           _builder.movq_to_gp(then, vreg(select->arg(1)));
           build_cmov(res, select->type(), select->cond(), then);
           _builder.movq(vreg(inst), res);
-        } else if (!build_bool_select(select)) {
+        } else if (is_bool && false_const && false_const->value() == 0) {
+          _builder.mov64(vreg(inst), vreg(select->cond()));
+          _builder.and32(vreg(inst), vreg(select->arg(1)));
+        } else if (is_bool && true_const && true_const->value() == 1) {
+          _builder.mov64(vreg(inst), vreg(select->arg(2)));
+          _builder.or32(vreg(inst), vreg(select->cond()));
+          _builder.and32_imm(vreg(inst), uint64_t(1));
+        } else if (is_bool && true_const && true_const->value() == 0 && __builtin_cpu_supports("bmi")) {
+          _builder.andn32(vreg(inst), vreg(select->cond()), vreg(select->arg(2)));
+          _builder.and32_imm(vreg(inst), uint64_t(1));
+        } else {
           _builder.mov64(vreg(inst), vreg(select->arg(2)));
           build_cmov(vreg(inst), select->type(), select->cond(), vreg(select->arg(1)));
         }
