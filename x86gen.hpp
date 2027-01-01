@@ -935,36 +935,46 @@ namespace metajit {
       if (!dynamic_cast<Const*>(b) && (dynamic_cast<ShlInst*>(lhs) || dynamic_cast<MulInst*>(lhs))) {
         std::swap(a, b);
       }
-      X86Inst::Mem mem = build_base(a);
+      X86Inst::Mem base = build_base(a);
+      X86Inst::Mem mem;
       if (dynmatch(Const, constant_b, b)) {
-        uint64_t disp = sign_extend_imm(constant_b) + (int64_t) mem.disp;
+        uint64_t disp = sign_extend_imm(constant_b) + base.disp;
         if (is_sext_imm32(Type::Int64, disp)) {
-          mem.disp = disp;
-          return mem;
+          mem = X86Inst::Mem(
+            base.base,
+            disp
+          );
         }
       } else if (dynmatch(MulInst, mul, single_use(b))) {
         if (dynmatch(Const, constant_scale, mul->arg(1))) {
           if (constant_scale->value() == 2 ||
               constant_scale->value() == 4 ||
               constant_scale->value() == 8) {
-            mem.scale = constant_scale->value();
-            mem.index = vreg(mul->arg(0));
-            return mem;
+            mem = X86Inst::Mem(
+              base.base,
+              constant_scale->value(),
+              vreg(mul->arg(0)),
+              base.disp
+            );
           }
         }
       } else if (dynmatch(ShlInst, shift, single_use(b))) {
         if (dynmatch(Const, amount, shift->arg(1))) {
           if (a->is_named() && type_size(type) >= 4 &&
               amount->value() >= 1 && amount->value() <= 3) {
-            mem.scale = size_t(1) << amount->value();
-            mem.index = vreg(shift->arg(0));
-            return mem;
+            mem = X86Inst::Mem(base.base, size_t(1) << amount->value(), vreg(shift->arg(0)), base.disp);
           }
         }
       }
 
-      mem.scale = 1;
-      mem.index = vreg(b);
+      if (mem.is_invalid()) {
+        mem = X86Inst::Mem(
+          base.base,
+          1,
+          vreg(b),
+          base.disp
+        );
+      }
       return mem;
     }
 
@@ -1131,27 +1141,22 @@ namespace metajit {
     }
 
     X86Inst::Mem build_mem(Value* ptr, uint64_t offset) {
-      if (dynmatch(AddPtrInst, add_ptr, ptr)) {
-        bool is_alloca_offset = dynamic_cast<AllocaInst*>(add_ptr->ptr()) && dynamic_cast<Const*>(add_ptr->offset());
-        if (is_alloca_offset || single_use(ptr)) {
-          X86Inst::Mem mem = build_add_mem(Type::Ptr, add_ptr->ptr(), add_ptr->offset());
-          uint64_t disp = offset + (int64_t) mem.disp;
-          if (is_sext_imm32(Type::Int64, disp)) {
-            mem.disp = disp;
-            return mem;
-          }
+      if (dynmatch(AddPtrInst, add_ptr, ptr); add_ptr && (single_use(ptr) ||
+          (dynamic_cast<AllocaInst*>(add_ptr->ptr()) && dynamic_cast<Const*>(add_ptr->offset())))) {
+        X86Inst::Mem mem = build_add_mem(Type::Ptr, add_ptr->ptr(), add_ptr->offset());
+        uint64_t disp = offset + (int64_t) mem.disp;
+        if (is_sext_imm32(Type::Int64, disp)) {
+          mem.disp = disp;
+          return mem;
         }
       }
-      X86Inst::Mem mem = build_base(ptr);
-      uint64_t disp = offset + (int64_t) mem.disp;
-      if (is_sext_imm32(Type::Int64, disp)) {
-        mem.disp = disp;
-        return mem;
+      X86Inst::Mem base = build_base(ptr);
+      if (is_sext_imm32(Type::Int64, offset + base.disp)) {
+        return X86Inst::Mem(base.base, offset + base.disp);
       }
-      mem.scale = 1;
-      mem.index = vreg();
-      _builder.mov64_imm64(mem.index, offset);
-      return mem;
+      Reg index = vreg();
+      _builder.mov64_imm64(index, offset);
+      return X86Inst::Mem(base.base, 1, index, base.disp);
     }
 
     void build_store(X86Inst::Mem mem, Value* value) {
