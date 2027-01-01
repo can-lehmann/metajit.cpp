@@ -56,7 +56,6 @@
 #define cmp_imm_usedef { use(rm); }
 
 unop_x86_inst(PseudoUse, pseudo_use, { use(rm); }, false, { })
-unop_x86_inst(PseudoDef, pseudo_def, { def(rm); }, false, { })
 
 binop_x86_inst(Mov8, mov8, mov_usedef, false, { rex(); byte(0x8a); modrm(); })
 binop_x86_inst(Mov16, mov16, mov_usedef, false, { byte(0x66); rex_opt(); byte(0x8b); modrm(); })
@@ -251,7 +250,8 @@ jmp_x86_inst(JAE, jae, {}, true, { byte(0x0f); byte(0x83); imm_n(4); })
 
 op0_x86_inst(Ret, ret, {}, true, { byte(0xc3); })
 
-x86_inst(Call, call, { use(rm); }, true, { reg = Reg::phys(2); rex_w(); byte(0xff); modrm(); })
+op0_x86_inst(CallArgs, call_args, {}, false, { })
+op0_x86_inst(Call, call, { use(rm); }, true, { reg = Reg::phys(2); rex_w(); byte(0xff); modrm(); })
 x86_inst(TailJump, tail_jump, { use(rm); }, true, { reg = Reg::phys(4); rex_w(); byte(0xff); modrm(); })
 
 x86_inst(Comment, comment, {}, false, { })
