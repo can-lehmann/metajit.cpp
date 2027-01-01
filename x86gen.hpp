@@ -82,7 +82,15 @@ namespace metajit {
     bool is_physical() const { return _kind == Kind::Physical; }
 
     bool operator==(const Reg& other) const {
-      return _kind == other._kind && _id == other._id;
+      if (_kind == other._kind) {
+        switch (_kind) {
+          case Kind::Invalid: return true;
+          case Kind::Virtual:
+          case Kind::Physical:
+            return _id == other._id;
+        }
+      }
+      return false;
     }
 
     bool operator!=(const Reg& other) const {
@@ -909,16 +917,9 @@ namespace metajit {
       Move* moves = (Move*) _allocator.alloc(sizeof(Move) * (count + 1), alignof(Move));
       std::fill(moves, moves + count + 1, Move());
 
-      uint64_t dst_filter = 0;
-      for (Reg dst : dsts) {
-        dst_filter |= uint64_t(1) << (dst.id() % 64);
-      }
       for (size_t it = 0; it < count; it++) {
         if (srcs[it] != dsts[it]) {
-          moves[it].next = count;
-          if ((dst_filter >> (srcs[it].id() % 64)) & 1) {
-            moves[it].next = std::find(dsts.begin(), dsts.end(), srcs[it]) - dsts.begin();
-          }
+          moves[it].next = std::find(dsts.begin(), dsts.end(), srcs[it]) - dsts.begin();
           moves[moves[it].next].uses++;
         }
       }
@@ -1968,7 +1969,7 @@ namespace metajit {
 
         size_t stack_args = stack_arg_count(call);
         assert(stack_args == 0 || !call->flags().has(CallFlags::MustTail));
-        lwir::Span<Reg> args = _builder.alloc_regs(call->args().size() - stack_args);
+        lwir::Span<Reg> args = _builder.alloc_regs(call->args().size() - 1 - stack_args);
         size_t arg_index = 0;
         size_t stack_index = 0;
         size_t int_index = 0;
@@ -2000,7 +2001,6 @@ namespace metajit {
         RegClass ret_class = reg_class(call->type());
         Reg ret_reg = fix_to_preg(vreg(call->type()), info.ret(ret_class));
         Reg callee_reg = fix_to_preg(vreg(), Reg::X86_R10());
-        args[arg_index] = callee_reg;
         if (dynmatch(Intrinsic, intrinsic, call->callee())) {
           uint64_t target = 0;
           if (intrinsic == Intrinsic::memset) {
@@ -2635,17 +2635,15 @@ namespace metajit {
             X86CallData* data = (X86CallData*) inst->data();
             CallConvInfo info(data->call_conv);
 
-            Reg state[32];
-            for (Reg preg : info.preserved()) {
-              Reg vreg = reg_file[preg];
-              if (vreg.is_virtual() && _vreg_info[vreg.id()].interval.max > inst->name()) {
-                state[preg.id()] = vreg;
+            for (size_t it = 0; it < reg_file.size(); it++) {
+              Reg preg = Reg::phys(it);
+              if (!reg_file.is_free(preg) &&
+                  !info.is_preserved(preg) &&
+                  std::find(data->args.begin(), data->args.end(), reg_file[preg]) == data->args.end() &&
+                  reg_file[preg] != std::get<Reg>(inst->rm())) {
+                spill(reg_file, preg, false);
               }
             }
-            for (Reg arg : data->args) {
-              state[_vreg_info[arg.id()].fixed.id()] = arg;
-            }
-            match_state(reg_file, state);
 
             inst->visit_regs([&](Reg& reg) {
               VRegInfo& info = _vreg_info[reg.id()];
