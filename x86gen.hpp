@@ -1295,12 +1295,13 @@ namespace metajit {
           if (inst->arg(0)->type() != Type::Bool) {
             _builder.and32_imm(vreg(inst), (uint64_t) 1);
           }
+        } else if (type_size(inst->type()) <= type_size(inst->arg(0)->type())) {
+          _builder.mov64(vreg(inst), vreg(inst->arg(0)));
         } else {
           switch (type_size(inst->arg(0)->type())) {
             case 1: _builder.movzx8to64(vreg(inst), vreg(inst->arg(0))); break;
             case 2: _builder.movzx16to64(vreg(inst), vreg(inst->arg(0))); break;
             case 4: _builder.mov32(vreg(inst), vreg(inst->arg(0))); break;
-            case 8: _builder.mov64(vreg(inst), vreg(inst->arg(0))); break;
             default:
               assert(false && "Unsupported resize type");
           }
