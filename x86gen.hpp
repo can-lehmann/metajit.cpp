@@ -448,6 +448,14 @@ namespace metajit {
       return &build(X86Inst::Kind::Lea64).set_reg(dst).set_rm(src);
     }
 
+    X86Inst* rorx32(Reg dst, X86Inst::RM src, uint64_t amount) {
+      return &build(X86Inst::Kind::Rorx32).set_reg(dst).set_rm(src).set_imm(amount);
+    }
+
+    X86Inst* rorx64(Reg dst, X86Inst::RM src, uint64_t amount) {
+      return &build(X86Inst::Kind::Rorx64).set_reg(dst).set_rm(src).set_imm(amount);
+    }
+
     X86Inst* imul64_imm(Reg dst, X86Inst::RM src, X86Inst::Imm imm) {
       return &build(X86Inst::Kind::IMul64Imm).set_reg(dst).set_rm(src).set_imm(imm);
     }
@@ -1216,6 +1224,22 @@ namespace metajit {
                  (inst->type() == Type::Bool &&
                   (dynamic_cast<ResizeSInst*>(inst) || dynamic_cast<ResizeXInst*>(inst)))) {
         if (inst->type() == Type::Bool) {
+          if (__builtin_cpu_supports("bmi2")) {
+            if (dynmatch(ShrUInst, shift, single_use(inst->arg(0)))) {
+              auto* amount = dynamic_cast<Const*>(shift->arg(1));
+              auto* src = dynamic_cast<NamedValue*>(shift->arg(0));
+              if (amount && amount->value() < type_width(shift->type()) && src &&
+                  _use_counts.at(src) > 1 && !_vregs.at(src).is_invalid()) {
+                if (shift->type() == Type::Int64) {
+                  _builder.rorx64(vreg(inst), vreg(src), amount->value());
+                } else {
+                  _builder.rorx32(vreg(inst), vreg(src), amount->value());
+                }
+                _builder.and32_imm(vreg(inst), uint64_t(1));
+                return;
+              }
+            }
+          }
           _builder.mov64(vreg(inst), vreg(inst->arg(0)));
           if (inst->arg(0)->type() != Type::Bool) {
             _builder.and32_imm(vreg(inst), (uint64_t) 1);

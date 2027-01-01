@@ -107,6 +107,8 @@ binop_x86_inst(Add64, add64, binop_usedef, true, { rex_w(); byte(0x03); modrm();
 binop_x86_inst(Sub64, sub64, binop_usedef, true, { rex_w(); byte(0x2b); modrm(); })
 unop_x86_inst(Neg64, neg64, imm_usedef, true, { reg = Reg::phys(3); rex_w(); byte(0xf7); modrm(); })
 binop_x86_inst(IMul64, imul64, binop_usedef, true, { rex_w(); byte(0x0f); byte(0xaf); modrm(); })
+x86_inst(Rorx32, rorx32, mov_usedef, false, { byte(0xc4); byte(((~reg_extensions() & 7) << 5) | 3); byte(0x7b); byte(0xf0); modrm(); imm_n(1); })
+x86_inst(Rorx64, rorx64, mov_usedef, true, { byte(0xc4); byte(((~reg_extensions() & 7) << 5) | 3); byte(0xfb); byte(0xf0); modrm(); imm_n(1); })
 x86_inst(IMul64Imm, imul64_imm, mov_usedef, true, { rex_w(); byte(is_sext_imm8<int64_t>(imm.value()) ? 0x6b : 0x69); modrm(); imm_n(is_sext_imm8<int64_t>(imm.value()) ? 1 : 4); })
 unop_x86_inst(Mul64, mul64, { use(rm); }, true, { reg = Reg::phys(4); rex_w(); byte(0xf7); modrm(); })
 
