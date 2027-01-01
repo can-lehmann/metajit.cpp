@@ -895,6 +895,10 @@ namespace metajit {
       }
     }
 
+    static bool is_rematerialized(Value* value) {
+      return !value->is_named() || dynamic_cast<AllocaInst*>(value);
+    }
+
     void move(Reg dst, Reg src) {
       RegClass dst_class;
       if (dst.is_virtual()) {
@@ -2060,7 +2064,7 @@ namespace metajit {
         lwir::Span<Reg> srcs = _builder.alloc_regs(dsts.size());
         size_t count = 0;
         for (Arg* arg : jump->block()->args()) {
-          if (!dynamic_cast<Const*>(jump->arg(arg->index()))) {
+          if (!is_rematerialized(jump->arg(arg->index()))) {
             dsts[count] = vreg(arg);
             srcs[count++] = vreg(jump->arg(arg->index()));
           }
@@ -2071,7 +2075,7 @@ namespace metajit {
           return saved;
         });
         for (Arg* arg : jump->block()->args()) {
-          if (dynamic_cast<Const*>(jump->arg(arg->index()))) {
+          if (is_rematerialized(jump->arg(arg->index()))) {
             move(vreg(arg), vreg(jump->arg(arg->index())));
           }
         }
