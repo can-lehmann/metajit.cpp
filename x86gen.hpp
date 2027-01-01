@@ -1807,7 +1807,7 @@ namespace metajit {
             case 1:
             case 2: {
               Reg zext = vreg();
-              if (clz->type() == Type::Int8) {
+              if (type_size(clz->type()) == 1) {
                 _builder.movzx8to64(zext, vreg(clz->arg(0)));
               } else {
                 _builder.movzx16to64(zext, vreg(clz->arg(0)));
