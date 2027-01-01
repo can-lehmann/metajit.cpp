@@ -2677,7 +2677,7 @@ namespace metajit {
 
             inst->visit_regs([&](Reg reg) {
               VRegInfo& info = _vreg_info[reg.id()];
-              if (info.current_reg.is_invalid() && !info.fixed.is_physical()) {
+              if (info.current_reg.is_invalid()) {
                 spill_and_unspill(reg_file, pick_reg(reg), reg, is_def_only(reg, inst));
               }
             });
