@@ -1802,6 +1802,27 @@ namespace metajit {
           }
         }
       } else if (dynmatch(ClzInst, clz, inst)) {
+        if (__builtin_cpu_supports("lzcnt")) {
+          switch (type_size(clz->type())) {
+            case 1:
+            case 2: {
+              Reg zext = vreg();
+              if (clz->type() == Type::Int8) {
+                _builder.movzx8to64(zext, vreg(clz->arg(0)));
+              } else {
+                _builder.movzx16to64(zext, vreg(clz->arg(0)));
+              }
+              _builder.lzcnt32(vreg(inst), zext);
+              _builder.sub64_imm(vreg(inst), uint64_t(32 - type_width(clz->type())));
+            }
+            break;
+            case 4: _builder.lzcnt32(vreg(inst), vreg(clz->arg(0))); break;
+            case 8: _builder.lzcnt64(vreg(inst), vreg(clz->arg(0))); break;
+            default:
+              assert(false && "Unsupported clz type");
+          }
+          return;
+        }
         Reg input = vreg(clz->arg(0));
         if (type_size(clz->type()) < 8) {
           input = vreg();
