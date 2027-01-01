@@ -2542,7 +2542,7 @@ namespace metajit {
       return inst->name() == info.interval.min; 
     }
 
-    bool can_read_from_stack(Reg reg, X86Inst* inst) {
+    bool is_modrm_only_use(Reg reg, X86Inst* inst) {
       if (_vreg_info[reg.id()].stack_offset == ~size_t(0) ||
           !std::holds_alternative<Reg>(inst->rm()) ||
           std::get<Reg>(inst->rm()) != reg ||
@@ -2717,7 +2717,7 @@ namespace metajit {
 
             inst->visit_regs([&](Reg reg) {
               VRegInfo& info = _vreg_info[reg.id()];
-              if (info.current_reg.is_invalid() && !can_read_from_stack(reg, inst)) {
+              if (info.current_reg.is_invalid() && !is_modrm_only_use(reg, inst)) {
                 spill_and_unspill(reg_file, pick_reg(reg), reg, is_def_only(reg, inst));
               }
             });
