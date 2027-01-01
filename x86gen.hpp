@@ -2542,6 +2542,23 @@ namespace metajit {
       return inst->name() == info.interval.min; 
     }
 
+    bool can_read_from_stack(Reg reg, X86Inst* inst) {
+      if (_vreg_info[reg.id()].stack_offset == ~size_t(0) ||
+          !std::holds_alternative<Reg>(inst->rm()) ||
+          std::get<Reg>(inst->rm()) != reg ||
+          inst->reg() == reg ||
+          inst->vvvv() == reg) {
+        return false;
+      }
+      bool is_read_only = true;
+      inst->visit_defs([&](Reg def) {
+        if (def == reg) {
+          is_read_only = false;
+        }
+      });
+      return is_read_only;
+    }
+
     void regalloc() {
       for (X86Block* block : _blocks) {
         for (X86Inst* inst : *block) {
@@ -2700,12 +2717,25 @@ namespace metajit {
 
             inst->visit_regs([&](Reg reg) {
               VRegInfo& info = _vreg_info[reg.id()];
-              if (info.current_reg.is_invalid()) {
+              if (info.current_reg.is_invalid() && !can_read_from_stack(reg, inst)) {
                 spill_and_unspill(reg_file, pick_reg(reg), reg, is_def_only(reg, inst));
               }
             });
 
+            if (std::holds_alternative<Reg>(inst->rm())) {
+              VRegInfo& info = _vreg_info[std::get<Reg>(inst->rm()).id()];
+              if (info.current_reg.is_invalid()) {
+                inst->set_rm(X86Inst::Mem(Reg::X86_RSP(), (int32_t) info.stack_offset));
+                if (inst->name() == info.interval.max) {
+                  _stack_offset_alloc.free(info.stack_offset);
+                }
+              }
+            }
+
             inst->visit_regs([&](Reg& reg) {
+              if (reg.is_physical()) {
+                return;
+              }
               VRegInfo& info = _vreg_info[reg.id()];
               assert(info.current_reg.is_physical());
               reg_file.touch(info.current_reg);
