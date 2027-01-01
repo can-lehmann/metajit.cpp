@@ -475,12 +475,12 @@ namespace metajit {
       return lwir::Span<Reg>((Reg*) _allocator.alloc(sizeof(Reg) * count, alignof(Reg)), count);
     }
 
-    X86Inst* call(Reg callee, Reg ret, CallConv call_conv, lwir::Span<Reg> args) {
+    X86CallData* call_data(CallConv call_conv) {
       X86CallData* data = new (_allocator.alloc<X86CallData>()) X86CallData();
       data->call_conv = call_conv;
-      data->args = args;
-      data->ret = ret;
-      return &build(X86Inst::Kind::Call).set_rm(callee).set_data(data);
+      data->args = alloc_regs(32);
+      std::fill(data->args.begin(), data->args.end(), Reg());
+      return data;
     }
   };
 
@@ -682,14 +682,14 @@ namespace metajit {
     #endif
     
     Reg build_call_arg(Value* value) {
-      if (is_rematerialized(value)) {
+      if (is_rematerialized(value) || type_size(value->type()) > 2) {
         return vreg(value);
       }
       Reg dst = vreg(value->type());
-      switch (type_size(value->type())) {
-        case 1: _builder.movzx8to64(dst, vreg(value)); break;
-        case 2: _builder.movzx16to64(dst, vreg(value)); break;
-        default: move(dst, vreg(value)); break;
+      if (type_size(value->type()) == 1) {
+        _builder.movzx8to64(dst, vreg(value));
+      } else {
+        _builder.movzx16to64(dst, vreg(value));
       }
       return dst;
     }
@@ -930,8 +930,8 @@ namespace metajit {
       }
       if (!srcs[index].is_invalid()) {
         move(dsts[index], srcs[index]);
+        srcs[index] = dsts[index];
       }
-      srcs[index] = dsts[index];
     }
 
     template <class SaveFn>
@@ -1966,8 +1966,15 @@ namespace metajit {
 
         size_t stack_args = stack_arg_count(call);
         assert(stack_args == 0 || !call->flags().has(CallFlags::MustTail));
-        lwir::Span<Reg> args = _builder.alloc_regs(call->args().size() - stack_args);
-        size_t arg_index = 0;
+        X86CallData* moved = _builder.call_data(call->call_conv());
+        Value* consts[32] = {};
+        auto set_arg = [&](Reg preg, Value* value) {
+          if (is_rematerialized(value)) {
+            consts[preg.id()] = value;
+          } else {
+            moved->args[preg.id()] = build_call_arg(value);
+          }
+        };
         size_t stack_index = 0;
         size_t int_index = 0;
         size_t float_index = 0;
@@ -1988,14 +1995,11 @@ namespace metajit {
           } else {
             preg = info.int_arg(int_index++);
           }
-          args[arg_index++] = fix_to_preg(build_call_arg(call->arg(it)), preg);
+          set_arg(preg, call->arg(it));
         }
 
-        RegClass ret_class = reg_class(call->type());
-        Reg ret_reg = fix_to_preg(vreg(call->type()), info.ret(ret_class));
-        Reg callee_reg;
+        uint64_t target = 0;
         if (dynmatch(Intrinsic, intrinsic, call->callee())) {
-          uint64_t target = 0;
           if (intrinsic == Intrinsic::memset) {
             target = (uint64_t) (uintptr_t) &intrinsic_memset;
           } else if (intrinsic == Intrinsic::memcpy) {
@@ -2003,14 +2007,23 @@ namespace metajit {
           } else {
             assert(false && "Unsupported intrinsic");
           }
-          callee_reg = vreg();
-          _builder.mov64_imm64(callee_reg, target);
         } else {
-          callee_reg = build_call_arg(call->callee());
+          set_arg(Reg::X86_R10(), call->callee());
         }
-        fix_to_preg(callee_reg, Reg::X86_R10());
-        args[arg_index] = callee_reg;
-        X86Inst* call_inst = _builder.call(callee_reg, ret_reg, call->call_conv(), args);
+        _builder.call_args()->set_data(moved);
+
+        X86CallData* data = _builder.call_data(call->call_conv());
+        for (size_t it = 0; it < 32; it++) {
+          if (consts[it]) {
+            data->args[it] = fix_to_preg(vreg(consts[it]), Reg::phys(it));
+          }
+        }
+        if (target != 0) {
+          _builder.mov64_imm64(fix_to_preg(vreg(), Reg::X86_R10()), target);
+        }
+        Reg ret_reg = fix_to_preg(vreg(call->type()), info.ret(reg_class(call->type())));
+        data->ret = ret_reg;
+        X86Inst* call_inst = &_builder.call()->set_data(data);
         if (call->flags().has(CallFlags::MustTail)) {
           call_inst->set_kind(X86Inst::Kind::TailJump);
         }
@@ -2389,18 +2402,12 @@ namespace metajit {
     void unspill(RegFileState& reg_file, Reg vreg, Reg preg) {
       assert(vreg.is_virtual());
       VRegInfo& info = _vreg_info[vreg.id()];
-      if (info.current_reg.is_physical()) {
-        // No need to unspill, just move from current reg
-        move(preg, info.current_reg);
-        reg_file.free(info.current_reg);
+      assert(info.stack_offset != ~size_t(0));
+      X86Inst::Mem mem(Reg::X86_RSP(), (int32_t) info.stack_offset);
+      if (info.reg_class == RegClass::X86_FLOAT()) {
+        _builder.movsd(preg, mem);
       } else {
-        assert(info.stack_offset != ~size_t(0));
-        X86Inst::Mem mem(Reg::X86_RSP(), (int32_t) info.stack_offset);
-        if (info.reg_class == RegClass::X86_FLOAT()) {
-          _builder.movsd(preg, mem);
-        } else {
-          _builder.mov64(preg, mem);
-        }
+        _builder.mov64(preg, mem);
       }
       info.current_reg = preg;
       reg_file.set(preg, vreg);
@@ -2409,10 +2416,9 @@ namespace metajit {
     void spill_and_unspill(RegFileState& reg_file,
                            Reg preg,
                            Reg vreg,
-                           bool is_def,
-                           bool allow_spill_to_reg = true) {
+                           bool is_def) {
       assert(preg.is_physical());
-      spill(reg_file, preg, allow_spill_to_reg);
+      spill(reg_file, preg);
       if (vreg.is_virtual()) {
         VRegInfo& info = _vreg_info[vreg.id()];
         if (is_def) {
@@ -2467,10 +2473,12 @@ namespace metajit {
       size_t count = 0;
       uint32_t src_mask = 0;
       for (size_t it = 0; it < reg_file.size(); it++) {
-        if (state[it].is_virtual() && _vreg_info[state[it].id()].current_reg.is_physical()) {
+        if (state[it].is_virtual()) {
           dsts[count] = Reg::phys(it);
           srcs[count] = _vreg_info[state[it].id()].current_reg;
-          src_mask |= 1u << srcs[count].id();
+          if (srcs[count].is_physical()) {
+            src_mask |= 1u << srcs[count].id();
+          }
           count++;
         }
       }
@@ -2486,9 +2494,9 @@ namespace metajit {
         return Reg();
       });
 
-      for (size_t it = 0; it < reg_file.size(); it++) {
-        if (state[it].is_virtual() && _vreg_info[state[it].id()].current_reg.is_invalid()) {
-          unspill(reg_file, state[it], Reg::phys(it));
+      for (size_t it = 0; it < count; it++) {
+        if (srcs[it].is_invalid()) {
+          unspill(reg_file, state[dsts[it].id()], dsts[it]);
         }
       }
       load_state(reg_file, state);
@@ -2528,11 +2536,14 @@ namespace metajit {
             _vreg_info[reg.id()].interval.incl(inst->name());
           });
 
-          if (inst->kind() == X86Inst::Kind::Call || inst->kind() == X86Inst::Kind::TailJump) {
+          if (inst->kind() == X86Inst::Kind::CallArgs ||
+              inst->kind() == X86Inst::Kind::Call ||
+              inst->kind() == X86Inst::Kind::TailJump) {
             X86CallData* data = (X86CallData*) inst->data();
             for (Reg arg : data->args) {
-              assert(arg.is_virtual());
-              _vreg_info[arg.id()].interval.incl(inst->name());
+              if (arg.is_virtual()) {
+                _vreg_info[arg.id()].interval.incl(inst->name());
+              }
             }
             if (data->ret.is_virtual()) {
               _vreg_info[data->ret.id()].interval.incl(inst->name());
@@ -2580,8 +2591,7 @@ namespace metajit {
           X86Inst* inst = *it;
           _builder.move_before(block, inst);
 
-          if (inst->kind() == X86Inst::Kind::PseudoUse ||
-              inst->kind() == X86Inst::Kind::PseudoDef) {
+          if (inst->kind() == X86Inst::Kind::PseudoUse) {
             it = it.erase(); // Not needed after regalloc
           } else if (is_foldable_mov(inst)) {
             Reg src = std::get<Reg>(inst->rm());
@@ -2620,37 +2630,35 @@ namespace metajit {
             }
             it++;
             continue;
-          } else if (inst->kind() == X86Inst::Kind::Call || inst->kind() == X86Inst::Kind::TailJump) {
+          } else if (inst->kind() == X86Inst::Kind::CallArgs) {
             X86CallData* data = (X86CallData*) inst->data();
             CallConvInfo info(data->call_conv);
-
-            Reg state[32];
-            for (Reg preg : info.preserved()) {
-              Reg vreg = reg_file[preg];
-              if (vreg.is_virtual() && _vreg_info[vreg.id()].interval.max > inst->name()) {
-                state[preg.id()] = vreg;
-              }
-            }
-            for (Reg arg : data->args) {
-              state[_vreg_info[arg.id()].fixed.id()] = arg;
-            }
-            match_state(reg_file, state);
-
-            inst->visit_regs([&](Reg& reg) {
-              VRegInfo& info = _vreg_info[reg.id()];
-              assert(info.current_reg.is_physical());
-              reg_file.touch(info.current_reg);
-              reg = info.current_reg;
-            });
-
             for (size_t it = 0; it < reg_file.size(); it++) {
               Reg preg = Reg::phys(it);
               Reg vreg = reg_file[preg];
-              if (vreg.is_virtual() && !info.is_preserved(preg)) {
-                reg_file.free(preg);
-                _vreg_info[vreg.id()].current_reg = Reg();
+              if (vreg.is_virtual() && _vreg_info[vreg.id()].interval.max > inst->name()) {
+                if (info.is_preserved(preg)) {
+                  data->args[it] = vreg;
+                } else if (std::find(data->args.begin(), data->args.end(), vreg) != data->args.end()) {
+                  spill(reg_file, preg, false);
+                  reg_file.set(preg, vreg);
+                  _vreg_info[vreg.id()].current_reg = preg;
+                }
               }
             }
+            match_state(reg_file, data->args.data());
+            it = it.erase();
+            continue;
+          } else if (inst->kind() == X86Inst::Kind::Call || inst->kind() == X86Inst::Kind::TailJump) {
+            X86CallData* data = (X86CallData*) inst->data();
+            CallConvInfo info(data->call_conv);
+            inst->set_rm(Reg::X86_R10());
+
+            Reg state[32];
+            for (Reg preg : info.preserved()) {
+              state[preg.id()] = reg_file[preg];
+            }
+            load_state(reg_file, state);
 
             VRegInfo& ret_info = _vreg_info[data->ret.id()];
             if (ret_info.interval.max > inst->name()) {
@@ -2669,8 +2677,7 @@ namespace metajit {
                   reg_file,
                   info.fixed,
                   reg,
-                  is_def_only(reg, inst),
-                  inst->kind() != X86Inst::Kind::PseudoDef
+                  is_def_only(reg, inst)
                 );
               } else if (info.current_reg.is_physical()) {
                 reg_file.touch(info.current_reg);
