@@ -1226,8 +1226,8 @@ namespace metajit {
         if (inst->type() == Type::Bool) {
           if (__builtin_cpu_supports("bmi2")) {
             if (dynmatch(ShrUInst, shift, single_use(inst->arg(0)))) {
-              auto* amount = dynamic_cast<Const*>(shift->arg(1));
-              auto* src = dynamic_cast<NamedValue*>(shift->arg(0));
+              dynmatch(Const, amount, shift->arg(1));
+              dynmatch(NamedValue, src, shift->arg(0));
               if (amount && amount->value() < type_width(shift->type()) && src &&
                   _use_counts.at(src) > 1 && !_vregs.at(src).is_invalid()) {
                 if (shift->type() == Type::Int64) {
