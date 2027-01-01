@@ -2716,6 +2716,11 @@ namespace metajit {
           }
 
           std::optional<X86Inst::Kind> inverted = invert_branch(inst->kind());
+          if (inverted && inst->next() && inst->next()->kind() == X86Inst::Kind::Jmp &&
+              inst->imm() == inst->next()->imm()) {
+            it = it.erase();
+            continue;
+          }
           if (inverted &&
               std::holds_alternative<X86Block*>(inst->imm()) &&
               block->name() + 1 < _blocks.size() &&

@@ -136,7 +136,8 @@ int main(int argc, char** argv) {
     X86CodeGen codegen(builder.section(), {Reg::X86_R12()});
     std::ostringstream assembly;
     codegen.write(assembly);
-    unittest_assert(assembly.str().find("jne imm=b2\n") != std::string::npos);
+    unittest_assert(assembly.str().find("jne imm=") == std::string::npos);
+    unittest_assert(assembly.str().find("je imm=") == std::string::npos);
   });
 
   suite.diff_test("branch").run([](Builder& builder, TestData& data) {
