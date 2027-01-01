@@ -663,6 +663,7 @@ namespace metajit {
 
     NameMap<void*> _memory_deps;
     NameMap<size_t> _use_counts;
+    NameMap<size_t> _alloca_offsets;
 
     NameMap<Reg> _vregs;
     lwir::Span<Reg> _input_vregs;
@@ -675,6 +676,10 @@ namespace metajit {
     void move_call_arg(Reg dst, Value* value) {
       if (dynamic_cast<Const*>(value)) {
         move(dst, vreg(value));
+        return;
+      }
+      if (dynamic_cast<AllocaInst*>(value)) {
+        _builder.lea64(dst, build_base(value));
         return;
       }
       switch (type_size(value->type())) {
@@ -866,6 +871,10 @@ namespace metajit {
           _builder.mov64_imm64(reg, value);
         }
         return reg;
+      } else if (dynamic_cast<AllocaInst*>(value)) {
+        Reg reg = vreg();
+        _builder.lea64(reg, build_base(value));
+        return reg;
       } else if (value->is_named()) {
         NamedValue* named = (NamedValue*) value;
         if (_vregs.at(named).is_invalid()) {
@@ -910,49 +919,52 @@ namespace metajit {
       return inst;
     }
 
+    X86Inst::Mem build_base(Value* ptr) {
+      if (dynmatch(AllocaInst, alloca, ptr)) {
+        size_t& offset = _alloca_offsets[alloca];
+        if (offset == ~size_t(0)) {
+          offset = _stack_offset_alloc.alloc_bytes(alloca->size(), alloca->align());
+        }
+        return X86Inst::Mem(fix_to_preg(vreg(), Reg::X86_RSP()), (int32_t) offset);
+      }
+      return X86Inst::Mem(vreg(ptr));
+    }
+
     X86Inst::Mem build_add_mem(Type type, Value* a, Value* b) {
       Inst* lhs = single_use(a);
       if (!dynamic_cast<Const*>(b) && (dynamic_cast<ShlInst*>(lhs) || dynamic_cast<MulInst*>(lhs))) {
         std::swap(a, b);
       }
-      X86Inst::Mem mem;
+      X86Inst::Mem mem = build_base(a);
       if (dynmatch(Const, constant_b, b)) {
-        if (is_sext_imm32(constant_b)) {
-          mem = X86Inst::Mem(
-            vreg(a),
-            sign_extend_imm(constant_b)
-          );
+        uint64_t disp = sign_extend_imm(constant_b) + (int64_t) mem.disp;
+        if (is_sext_imm32(Type::Int64, disp)) {
+          mem.disp = disp;
+          return mem;
         }
       } else if (dynmatch(MulInst, mul, single_use(b))) {
         if (dynmatch(Const, constant_scale, mul->arg(1))) {
           if (constant_scale->value() == 2 ||
               constant_scale->value() == 4 ||
               constant_scale->value() == 8) {
-            mem = X86Inst::Mem(
-              vreg(a),
-              constant_scale->value(),
-              vreg(mul->arg(0)),
-              0
-            );
+            mem.scale = constant_scale->value();
+            mem.index = vreg(mul->arg(0));
+            return mem;
           }
         }
       } else if (dynmatch(ShlInst, shift, single_use(b))) {
         if (dynmatch(Const, amount, shift->arg(1))) {
           if (a->is_named() && type_size(type) >= 4 &&
               amount->value() >= 1 && amount->value() <= 3) {
-            mem = X86Inst::Mem(vreg(a), size_t(1) << amount->value(), vreg(shift->arg(0)), 0);
+            mem.scale = size_t(1) << amount->value();
+            mem.index = vreg(shift->arg(0));
+            return mem;
           }
         }
       }
 
-      if (mem.is_invalid()) {
-        mem = X86Inst::Mem(
-          vreg(a),
-          1,
-          vreg(b),
-          0
-        );
-      }
+      mem.scale = 1;
+      mem.index = vreg(b);
       return mem;
     }
 
@@ -1119,20 +1131,27 @@ namespace metajit {
     }
 
     X86Inst::Mem build_mem(Value* ptr, uint64_t offset) {
-      if (dynmatch(AddPtrInst, add_ptr, single_use(ptr))) {
-        X86Inst::Mem mem = build_add_mem(Type::Ptr, add_ptr->ptr(), add_ptr->offset());
-        uint64_t disp = offset + (int64_t) mem.disp;
-        if (is_sext_imm32(Type::Int64, disp)) {
-          mem.disp = disp;
-          return mem;
+      if (dynmatch(AddPtrInst, add_ptr, ptr)) {
+        bool is_alloca_offset = dynamic_cast<AllocaInst*>(add_ptr->ptr()) && dynamic_cast<Const*>(add_ptr->offset());
+        if (is_alloca_offset || single_use(ptr)) {
+          X86Inst::Mem mem = build_add_mem(Type::Ptr, add_ptr->ptr(), add_ptr->offset());
+          uint64_t disp = offset + (int64_t) mem.disp;
+          if (is_sext_imm32(Type::Int64, disp)) {
+            mem.disp = disp;
+            return mem;
+          }
         }
       }
-      if (is_sext_imm32(Type::Int64, offset)) {
-        return X86Inst::Mem(vreg(ptr), offset);
+      X86Inst::Mem mem = build_base(ptr);
+      uint64_t disp = offset + (int64_t) mem.disp;
+      if (is_sext_imm32(Type::Int64, disp)) {
+        mem.disp = disp;
+        return mem;
       }
-      Reg index = vreg();
-      _builder.mov64_imm64(index, offset);
-      return X86Inst::Mem(vreg(ptr), 1, index, 0);
+      mem.scale = 1;
+      mem.index = vreg();
+      _builder.mov64_imm64(mem.index, offset);
+      return mem;
     }
 
     void build_store(X86Inst::Mem mem, Value* value) {
@@ -1359,10 +1378,6 @@ namespace metajit {
         }
 
         build_store(mem, store->value());
-      } else if (dynmatch(AllocaInst, alloca, inst)) {
-        size_t offset = _stack_offset_alloc.alloc_bytes(alloca->size(), alloca->align());
-        Reg rsp = fix_to_preg(vreg(), Reg::X86_RSP());
-        _builder.lea64(vreg(inst), X86Inst::Mem(rsp, (int32_t) offset));
       } else if (dynmatch(AddPtrInst, add_ptr, inst)) {
         build_add(vreg(inst), inst->type(), add_ptr->ptr(), add_ptr->offset());
       } else if (dynmatch(AddInst, add, inst)) {
@@ -2754,6 +2769,8 @@ namespace metajit {
 
       _memory_deps.init(_section);
       _use_counts.init(_section);
+      _alloca_offsets.init(_section);
+      _alloca_offsets.fill(~size_t(0));
       _vregs.init(_section);
       _input_vregs = _builder.alloc_regs(_section->entry()->args().size());
 
