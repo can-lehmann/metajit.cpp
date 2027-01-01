@@ -681,20 +681,17 @@ namespace metajit {
     Stats _stats;
     #endif
     
-    void move_call_arg(Reg dst, Value* value) {
-      if (dynamic_cast<Const*>(value)) {
-        move(dst, vreg(value));
-        return;
+    Reg build_call_arg(Value* value) {
+      if (is_rematerialized(value)) {
+        return vreg(value);
       }
-      if (dynamic_cast<AllocaInst*>(value)) {
-        _builder.lea64(dst, build_base(value));
-        return;
-      }
+      Reg dst = vreg(value->type());
       switch (type_size(value->type())) {
         case 1: _builder.movzx8to64(dst, vreg(value)); break;
         case 2: _builder.movzx16to64(dst, vreg(value)); break;
         default: move(dst, vreg(value)); break;
       }
+      return dst;
     }
 
     static size_t stack_arg_count(CallInst* call) {
@@ -1969,7 +1966,7 @@ namespace metajit {
 
         size_t stack_args = stack_arg_count(call);
         assert(stack_args == 0 || !call->flags().has(CallFlags::MustTail));
-        lwir::Span<Reg> args = _builder.alloc_regs(call->args().size() - 1 - stack_args);
+        lwir::Span<Reg> args = _builder.alloc_regs(call->args().size() - stack_args);
         size_t arg_index = 0;
         size_t stack_index = 0;
         size_t int_index = 0;
@@ -1980,9 +1977,7 @@ namespace metajit {
           if (is_float(type) ? float_index == info.float_arg_count() : int_index == info.int_arg_count()) {
             X86Inst::Mem mem(fix_to_preg(vreg(), Reg::X86_RSP()), (int32_t) (8 * stack_index++));
             if (type_size(type) < 4) {
-              Reg arg_reg = vreg(type);
-              move_call_arg(arg_reg, call->arg(it));
-              _builder.mov32_mem(mem, arg_reg);
+              _builder.mov32_mem(mem, build_call_arg(call->arg(it)));
             } else {
               build_store(mem, call->arg(it));
             }
@@ -1993,14 +1988,12 @@ namespace metajit {
           } else {
             preg = info.int_arg(int_index++);
           }
-          Reg arg_reg = fix_to_preg(vreg(type), preg);
-          move_call_arg(arg_reg, call->arg(it));
-          args[arg_index++] = arg_reg;
+          args[arg_index++] = fix_to_preg(build_call_arg(call->arg(it)), preg);
         }
 
         RegClass ret_class = reg_class(call->type());
         Reg ret_reg = fix_to_preg(vreg(call->type()), info.ret(ret_class));
-        Reg callee_reg = fix_to_preg(vreg(), Reg::X86_R10());
+        Reg callee_reg;
         if (dynmatch(Intrinsic, intrinsic, call->callee())) {
           uint64_t target = 0;
           if (intrinsic == Intrinsic::memset) {
@@ -2010,10 +2003,13 @@ namespace metajit {
           } else {
             assert(false && "Unsupported intrinsic");
           }
+          callee_reg = vreg();
           _builder.mov64_imm64(callee_reg, target);
         } else {
-          _builder.mov64(callee_reg, vreg(call->callee()));
+          callee_reg = build_call_arg(call->callee());
         }
+        fix_to_preg(callee_reg, Reg::X86_R10());
+        args[arg_index] = callee_reg;
         X86Inst* call_inst = _builder.call(callee_reg, ret_reg, call->call_conv(), args);
         if (call->flags().has(CallFlags::MustTail)) {
           call_inst->set_kind(X86Inst::Kind::TailJump);
@@ -2628,15 +2624,17 @@ namespace metajit {
             X86CallData* data = (X86CallData*) inst->data();
             CallConvInfo info(data->call_conv);
 
-            for (size_t it = 0; it < reg_file.size(); it++) {
-              Reg preg = Reg::phys(it);
-              if (!reg_file.is_free(preg) &&
-                  !info.is_preserved(preg) &&
-                  std::find(data->args.begin(), data->args.end(), reg_file[preg]) == data->args.end() &&
-                  reg_file[preg] != std::get<Reg>(inst->rm())) {
-                spill(reg_file, preg, false);
+            Reg state[32];
+            for (Reg preg : info.preserved()) {
+              Reg vreg = reg_file[preg];
+              if (vreg.is_virtual() && _vreg_info[vreg.id()].interval.max > inst->name()) {
+                state[preg.id()] = vreg;
               }
             }
+            for (Reg arg : data->args) {
+              state[_vreg_info[arg.id()].fixed.id()] = arg;
+            }
+            match_state(reg_file, state);
 
             inst->visit_regs([&](Reg& reg) {
               VRegInfo& info = _vreg_info[reg.id()];
