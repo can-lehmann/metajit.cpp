@@ -2725,6 +2725,7 @@ namespace metajit {
             if (std::holds_alternative<Reg>(inst->rm())) {
               VRegInfo& info = _vreg_info[std::get<Reg>(inst->rm()).id()];
               if (info.current_reg.is_invalid()) {
+                assert(is_modrm_only_use(std::get<Reg>(inst->rm()), inst));
                 inst->set_rm(X86Inst::Mem(Reg::X86_RSP(), (int32_t) info.stack_offset));
                 if (inst->name() == info.interval.max) {
                   _stack_offset_alloc.free(info.stack_offset);
