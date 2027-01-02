@@ -2427,6 +2427,14 @@ namespace metajit {
       reg_file.set(preg, vreg);
     }
 
+    void free_stack_slot(Reg vreg, X86Inst* inst) {
+      VRegInfo& info = _vreg_info[vreg.id()];
+      if (inst->name() == info.interval.max && info.stack_offset != ~size_t(0)) {
+        _stack_offset_alloc.free(info.stack_offset);
+        info.stack_offset = ~size_t(0);
+      }
+    }
+
     void spill_and_unspill(RegFileState& reg_file,
                            Reg preg,
                            Reg vreg,
@@ -2647,6 +2655,7 @@ namespace metajit {
             reg_file.set(src_info.current_reg, dst);
             reg_file.touch(src_info.current_reg);
             src_info.current_reg = Reg();
+            free_stack_slot(src, inst);
 
             it = it.erase();
             continue;
@@ -2658,6 +2667,9 @@ namespace metajit {
               VRegInfo& info = _vreg_info[arg.id()];
               assert(info.stack_offset != ~size_t(0));
               record.arg_offsets.push_back(info.stack_offset);
+            }
+            for (Reg arg : data->args) {
+              free_stack_slot(arg, inst);
             }
             it++;
             continue;
@@ -2678,6 +2690,11 @@ namespace metajit {
               }
             }
             match_state(reg_file, data->args.data());
+            for (Reg arg : data->args) {
+              if (arg.is_virtual()) {
+                free_stack_slot(arg, inst);
+              }
+            }
             it = it.erase();
             continue;
           } else if (inst->kind() == X86Inst::Kind::Call || inst->kind() == X86Inst::Kind::TailJump) {
@@ -2723,13 +2740,12 @@ namespace metajit {
             });
 
             if (std::holds_alternative<Reg>(inst->rm())) {
-              VRegInfo& info = _vreg_info[std::get<Reg>(inst->rm()).id()];
+              Reg reg = std::get<Reg>(inst->rm());
+              VRegInfo& info = _vreg_info[reg.id()];
               if (info.current_reg.is_invalid()) {
-                assert(is_modrm_only_use(std::get<Reg>(inst->rm()), inst));
+                assert(is_modrm_only_use(reg, inst));
                 inst->set_rm(X86Inst::Mem(Reg::X86_RSP(), (int32_t) info.stack_offset));
-                if (inst->name() == info.interval.max) {
-                  _stack_offset_alloc.free(info.stack_offset);
-                }
+                free_stack_slot(reg, inst);
               }
             }
 
@@ -2746,26 +2762,19 @@ namespace metajit {
             it++;
           }
 
-          inst->visit_regs([&](Reg& reg) {
-            VRegInfo* info;
-            if (reg.is_virtual()) {
-              info = &_vreg_info[reg.id()];
-              if (info->current_reg.is_invalid()) {
-                return; // Already deallocated
-              }
-            } else {
-              if (reg_file[reg].is_invalid()) {
-                return; // Already deallocated
-              }
-              info = &_vreg_info[reg_file[reg].id()];
+          inst->visit_regs([&](Reg reg) {
+            if (reg.is_physical()) {
+              reg = reg_file[reg];
             }
-            if (inst->name() == info->interval.max) {
-              reg_file.free(info->current_reg);
-              info->current_reg = Reg();
-              if (info->stack_offset != ~size_t(0)) {
-                _stack_offset_alloc.free(info->stack_offset);
-              }
+            if (reg.is_invalid()) {
+              return; // Already deallocated
             }
+            VRegInfo& info = _vreg_info[reg.id()];
+            if (inst->name() == info.interval.max && info.current_reg.is_physical()) {
+              reg_file.free(info.current_reg);
+              info.current_reg = Reg();
+            }
+            free_stack_slot(reg, inst);
           });
 
           if (std::holds_alternative<X86Block*>(inst->imm())) {
