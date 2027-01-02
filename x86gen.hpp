@@ -2428,10 +2428,12 @@ namespace metajit {
     }
 
     void free_stack_slot(Reg vreg, X86Inst* inst) {
-      VRegInfo& info = _vreg_info[vreg.id()];
-      if (inst->name() == info.interval.max && info.stack_offset != ~size_t(0)) {
-        _stack_offset_alloc.free(info.stack_offset);
-        info.stack_offset = ~size_t(0);
+      if (vreg.is_virtual()) {
+        VRegInfo& info = _vreg_info[vreg.id()];
+        if (inst->name() == info.interval.max && info.stack_offset != ~size_t(0)) {
+          _stack_offset_alloc.free(info.stack_offset);
+          info.stack_offset = ~size_t(0);
+        }
       }
     }
 
@@ -2691,9 +2693,7 @@ namespace metajit {
             }
             match_state(reg_file, data->args.data());
             for (Reg arg : data->args) {
-              if (arg.is_virtual()) {
-                free_stack_slot(arg, inst);
-              }
+              free_stack_slot(arg, inst);
             }
             it = it.erase();
             continue;
@@ -2740,12 +2740,13 @@ namespace metajit {
             });
 
             if (std::holds_alternative<Reg>(inst->rm())) {
-              Reg reg = std::get<Reg>(inst->rm());
-              VRegInfo& info = _vreg_info[reg.id()];
+              VRegInfo& info = _vreg_info[std::get<Reg>(inst->rm()).id()];
               if (info.current_reg.is_invalid()) {
-                assert(is_modrm_only_use(reg, inst));
+                assert(is_modrm_only_use(std::get<Reg>(inst->rm()), inst));
                 inst->set_rm(X86Inst::Mem(Reg::X86_RSP(), (int32_t) info.stack_offset));
-                free_stack_slot(reg, inst);
+                if (inst->name() == info.interval.max) {
+                  _stack_offset_alloc.free(info.stack_offset);
+                }
               }
             }
 
@@ -2762,19 +2763,27 @@ namespace metajit {
             it++;
           }
 
-          inst->visit_regs([&](Reg reg) {
-            if (reg.is_physical()) {
-              reg = reg_file[reg];
+          inst->visit_regs([&](Reg& reg) {
+            VRegInfo* info;
+            if (reg.is_virtual()) {
+              info = &_vreg_info[reg.id()];
+              if (info->current_reg.is_invalid()) {
+                free_stack_slot(reg, inst);
+                return; // Already deallocated
+              }
+            } else {
+              if (reg_file[reg].is_invalid()) {
+                return; // Already deallocated
+              }
+              info = &_vreg_info[reg_file[reg].id()];
             }
-            if (reg.is_invalid()) {
-              return; // Already deallocated
+            if (inst->name() == info->interval.max) {
+              reg_file.free(info->current_reg);
+              info->current_reg = Reg();
+              if (info->stack_offset != ~size_t(0)) {
+                _stack_offset_alloc.free(info->stack_offset);
+              }
             }
-            VRegInfo& info = _vreg_info[reg.id()];
-            if (inst->name() == info.interval.max && info.current_reg.is_physical()) {
-              reg_file.free(info.current_reg);
-              info.current_reg = Reg();
-            }
-            free_stack_slot(reg, inst);
           });
 
           if (std::holds_alternative<X86Block*>(inst->imm())) {
